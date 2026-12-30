@@ -3107,15 +3107,6 @@ static void publishThread (void *, wait_result_t)
       ri->release ();
     }
     IOLog ("UfsPub: listed media=%u services=%u matched=%u win=%u drv=%u iomedia=%u apfs=%u\n", dn, svcN, matN, winN, drvN, mediaN, apfsN);
-    {
-      extern "C" int boot_kthread_report_nth (const char *prefix, unsigned nth, char *name, unsigned name_size, char *out, unsigned size);
-      char tname[64], twhere[300];
-      for (unsigned tn = 0; tn < 4; ++tn) {
-        if (boot_kthread_report_nth ("IOConfigThread", tn, tname, sizeof tname, twhere, sizeof twhere)) break;
-        IOLog ("UfsPub: cfgthread %u %s: %s\n", tn, tname, twhere);
-      }
-      IOLog ("UfsPub: cfgthread report done\n");
-    }
   }
   IOService::startDeferredMatches ();
   {
