@@ -136,13 +136,14 @@ diff --git a/bsd/kern/bsd_init.c b/bsd/kern/bsd_init.c
 diff --git a/iokit/Kernel/IOStartIOKit.cpp b/iokit/Kernel/IOStartIOKit.cpp
 --- a/iokit/Kernel/IOStartIOKit.cpp
 +++ b/iokit/Kernel/IOStartIOKit.cpp
-@@ -69,9 +69,18 @@
+@@ -69,9 +69,19 @@
  #include <kern/clock.h>
  #include <sys/time.h>
  
++extern "C" volatile const char * volatile lq_boot_stage __attribute__((weak_import));
++
 +static void lq_stage(const char *s)
 +{
-+	extern "C" volatile const char * volatile lq_boot_stage __attribute__((weak_import));
 +	if (&lq_boot_stage) {
 +		lq_boot_stage = s;
 +	}
@@ -155,7 +156,7 @@ diff --git a/iokit/Kernel/IOStartIOKit.cpp b/iokit/Kernel/IOStartIOKit.cpp
  	mach_timespec_t         t;
  
  	t.tv_sec = 30;
-@@ -84,7 +93,9 @@
+@@ -84,7 +94,9 @@
  		IOService::resourceMatching("IONVRAM"), &t );
  #endif
  
