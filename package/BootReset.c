@@ -8,6 +8,8 @@
 #include <IOKit/IOLib.h>
 #include <IOKit/IOPlatformExpert.h>
 #include <kern/sched.h>
+#include <kern/startup.h>
+#include <kern/misc_protos.h>
 #include <pexpert/pexpert.h>
 #include "BootResetCore.h"
 #include "BootPower.h"
@@ -210,17 +212,18 @@ int boot_reset_mark_bootloader(char *text, unsigned cap) {
 }
 
 // The hypervisor's watchdog (Gunyah, SMCCC vendor hypervisor calls 5 control, 6 status, 7 ping, 8 set time in ms, as Linux gunyah_wdt
-// uses them). An unattended run arms it with a 60 s timeout and pings it from its own thread until <deadline> seconds after the start, then
-// stops pinging: the hypervisor restarts the tablet even when the kernel hangs or panics, and the cell above makes that restart fastboot.
+// uses them). Firmware (DarwinBoot) hands XNU an armed 30000 ms timer; with uefi-watchdog=1 the kernel keeps it alive by pinging every
+// 10 s (zero deadline = ping forever), and an unattended run (autoreset=<seconds>) stops pinging at the deadline so the hypervisor
+// restarts the tablet even when the kernel hangs or panics (the reboot-reason cell above then makes that restart fastboot).
 enum {GunyahWdtControl = 0x86000005u, GunyahWdtStatus = 0x86000006u, GunyahWdtPing = 0x86000007u, GunyahWdtSetTime = 0x86000008u,
-      GunyahWdtEnable = 3, GunyahWdtDisable = 2, GunyahWdtTimeoutMs = 60000};
+      GunyahWdtEnable = 3, GunyahWdtDisable = 2, GunyahWdtTimeoutMs = 32000};
 volatile int32_t boot_reset_wdt_stats[4];   // [0] status call result, [1] set-time result, [2] enable result, [3] pings sent
 static uint32_t wdt_deadline;
 static void wdt_thread(void *arg, wait_result_t wr) {
   (void)arg; (void)wr;
   uint64_t f = 0; __asm__ volatile("mrs %0, cntfrq_el0" : "=r"(f)); if (!f) f = 19200000;
   const uint64_t start = mach_absolute_time();
-  while ((mach_absolute_time() - start) / f < wdt_deadline) {
+  while (!wdt_deadline || (mach_absolute_time() - start) / f < wdt_deadline) {
     smc2(GunyahWdtPing, 0, 0, NULL);
     boot_reset_wdt_stats[3] = boot_reset_wdt_stats[3] + 1;
     IOSleep(10000);
@@ -231,18 +234,42 @@ int boot_reset_watchdog(uint32_t deadline, char *text, unsigned cap) {
   const int64_t status = (int64_t)smc2(GunyahWdtStatus, 0, 0, &since);
   boot_reset_wdt_stats[0] = (int32_t)status;
   if (status != 0) {snprintf(text, cap, "watchdog: status %lld, not armed", (long long)status); return 1;}
-  smc2(GunyahWdtControl, GunyahWdtDisable, 0, NULL);
-  boot_reset_wdt_stats[1] = (int32_t)smc2(GunyahWdtSetTime, GunyahWdtTimeoutMs, GunyahWdtTimeoutMs, NULL);
-  if (boot_reset_wdt_stats[1]) {snprintf(text, cap, "watchdog: set time %d, not armed", boot_reset_wdt_stats[1]); return 2;}
+  uint32_t inherited = 0;
+  PE_parse_boot_argn("uefi-watchdog", &inherited, sizeof inherited);
+  if (inherited) {
+    // Firmware armed and enabled the timer: do not re-arm it, only keep it fed.
+    boot_reset_wdt_stats[1] = (int32_t)smc2(GunyahWdtPing, 0, 0, NULL);
+  } else {
+    smc2(GunyahWdtControl, GunyahWdtDisable, 0, NULL);
+    boot_reset_wdt_stats[1] = (int32_t)smc2(GunyahWdtSetTime, GunyahWdtTimeoutMs, GunyahWdtTimeoutMs, NULL);
+  }
+  if (boot_reset_wdt_stats[1]) {snprintf(text, cap, "watchdog: prepare %d, not armed", (int)boot_reset_wdt_stats[1]); return 2;}
   wdt_deadline = deadline;
   thread_t thread;
   if (kernel_thread_start_priority(wdt_thread, NULL, MAXPRI_KERNEL, &thread) != KERN_SUCCESS) {snprintf(text, cap, "watchdog: no thread"); return 3;}
   thread_deallocate(thread);
-  boot_reset_wdt_stats[2] = (int32_t)smc2(GunyahWdtControl, GunyahWdtEnable, 0, NULL);
-  snprintf(text, cap, "watchdog: armed %d, pings until %us, bite 60 s later (last ping %llu ms ago)", boot_reset_wdt_stats[2], deadline,
-           (unsigned long long)since);
+  boot_reset_wdt_stats[2] = inherited ? 0 : (int32_t)smc2(GunyahWdtControl, GunyahWdtEnable, 0, NULL);
+  snprintf(text, cap, "watchdog: armed %d inherited %u, pings until %us, bite 60 s later (last ping %llu ms ago)", (int)boot_reset_wdt_stats[2],
+           inherited, deadline, (unsigned long long)since);
   return boot_reset_wdt_stats[2] ? 4 : 0;
 }
+
+// EARLY_BOOT takes over the firmware watchdog before memory adoption and IOKit startup: DarwinBoot hands over an armed Gunyah timer
+// that would otherwise bite the reset while XNU is still bringing up the platform.
+static void boot_reset_arm(void) {
+  static int armed;
+  uint32_t autoreset = 0, inherited = 0;
+  if (armed) return;
+  armed = 1;
+  PE_parse_boot_argn("autoreset", &autoreset, sizeof autoreset);
+  PE_parse_boot_argn("uefi-watchdog", &inherited, sizeof inherited);
+  if (autoreset || inherited) {
+    char text[160];
+    int rc = boot_reset_watchdog(autoreset ? autoreset + 30 : 0, text, sizeof text);
+    printf("boot_reset_arm: rc=%d %s\n", rc, text);
+  }
+}
+STARTUP(EARLY_BOOT, STARTUP_RANK_FIRST, boot_reset_arm);
 
 // Writes "bootloader" into the reboot-reason cell, verifies it, then PSCI SYSTEM_RESET. Returns only when something refused (text says what);
 // the cell is left as it was in every refusal before the write.
