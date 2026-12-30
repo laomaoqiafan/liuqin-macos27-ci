@@ -18,6 +18,7 @@ import struct
 import sys
 import threading
 import time
+import zlib
 import urllib.request
 from pathlib import Path
 
@@ -48,8 +49,9 @@ def main():
     src = Ipsw(ctx)
     name, size, _ = src.info(args.component)
     entry = src.zip.getinfo(name)
-    if entry.compress_type != 0:
-        raise SystemExit(f'{name} is compressed in the zip (method {entry.compress_type}); the stock extractor must stream it')
+    if entry.compress_type not in (0, 8):
+        raise SystemExit(f'{name} uses zip method {entry.compress_type}; only stored and deflate members are supported')
+    fetch_size = entry.compress_size   # bytes the IPSW holds for this member (equal to size when stored)
     stream = src.stream
     stream.seek(entry.header_offset)
     header = stream.read(30)
@@ -62,7 +64,7 @@ def main():
     partial = dest.with_suffix(dest.suffix + '.partial')
     chunk = args.chunk_mib << 20
     start_from = 0
-    if partial.is_file():
+    if partial.is_file() and partial.stat().st_size <= fetch_size:
         start_from = partial.stat().st_size // chunk * chunk
     log(f'{args.component}: {name} size {size} bytes, data at {data_offset}, resume from {start_from} '
         f'({start_from * 100 // max(size, 1)}%), {args.threads} threads x {args.chunk_mib} MiB')
@@ -70,7 +72,7 @@ def main():
         log('already complete:', dest)
     else:
         with open(partial, 'ab') as f:
-            f.truncate(size)
+            f.truncate(fetch_size)
         fd = os.open(partial, os.O_WRONLY)
         lock = threading.Lock()
         next_chunk = [start_from // chunk]
@@ -84,9 +86,9 @@ def main():
                     index = next_chunk[0]
                     next_chunk[0] += 1
                 a = index * chunk
-                if a >= size:
+                if a >= fetch_size:
                     return
-                b = min(a + chunk, size) - 1
+                b = min(a + chunk, fetch_size) - 1
                 data = None
                 for attempt in range(8):
                     try:
@@ -113,8 +115,8 @@ def main():
                 now = done[0]
                 rate = (now - last) / 10 / 1048576
                 last = now
-                left = (size - now) / max(rate * 1048576, 1)
-                log(f'{now * 100 // size}%  {rate:.1f} MiB/s  eta {left / 60:.1f} min')
+                left = (fetch_size - now) / max(rate * 1048576, 1)
+                log(f'{now * 100 // fetch_size}%  {rate:.1f} MiB/s  eta {left / 60:.1f} min')
             return
 
         threads = [threading.Thread(target=worker, daemon=True) for _ in range(args.threads)]
@@ -128,7 +130,29 @@ def main():
         os.close(fd)
         if failed:
             raise SystemExit(f'{len(failed)} ranges failed, first at {failed[0][0]}: {failed[0][1]}')
-        log(f'ranges complete in {time.time() - t0:.0f}s, verifying SHA-256')
+        log(f'ranges complete in {time.time() - t0:.0f}s')
+        if entry.compress_type == 8:
+            # deflate: expand the fetched bytes exactly as zipfile would, then keep the plain member
+            plain = dest.with_suffix(dest.suffix + '.plain')
+            inflate = zlib.decompressobj(-15)
+            written = 0
+            with open(partial, 'rb') as source, open(plain, 'wb') as target:
+                while True:
+                    block = source.read(8 << 20)
+                    if not block:
+                        break
+                    data = inflate.decompress(block)
+                    target.write(data)
+                    written += len(data)
+                data = inflate.flush()
+                target.write(data)
+                written += len(data)
+            if written != size or not inflate.eof:
+                plain.unlink(missing_ok=True)
+                raise SystemExit(f'{name}: inflate produced {written} bytes, the zip says {size}')
+            plain.replace(partial)
+            log(f'{name}: inflated {fetch_size} -> {written} bytes')
+        log('verifying SHA-256')
     if partial.stat().st_size != size:
         raise SystemExit('size mismatch')
     digest = sha256_file(partial)
