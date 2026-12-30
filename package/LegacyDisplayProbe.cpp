@@ -723,7 +723,8 @@ void native_legacy_display_late_probe(void) {
         OSSafeReleaseNULL(list);
         for(const OSObject *name:names)if(name)name->release();
     }
-    IOService *surface=matching?IOService::waitForMatchingService(matching,5000000000ULL):nullptr;
+    printf("LP: 21b surface matching=%p\n", matching);
+    IOService *surface=matching?IOService::copyMatchingService(matching):nullptr;
     native_legacy_surface_found=surface!=nullptr;printf("LP: 22 surface found=%u\n", native_legacy_surface_found);OSSafeReleaseNULL(surface);OSSafeReleaseNULL(matching);
     PE_Video video={};
     if(!native_legacy_surface_status && native_legacy_surface_found && !PE_current_console(&video)
