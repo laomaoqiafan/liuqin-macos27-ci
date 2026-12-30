@@ -1,0 +1,293 @@
+name: liuqin macOS 27.3 build
+
+# Builds the Xiaomi Pad 6 Pro (liuqin, SM8475, 12GB/256GB, CSOT) macOS 27.3 (26C5035r, arm64e)
+# image on macos-26: arm64e MH_FILESET XNU prelinked against the Mac17,11 kernelcache, UniXNU.efi
+# package, liuqinPkg UEFI firmware, the macOS runtime payload (Data seed, GPU addon, trust cache,
+# root policies) and boot.img.
+#
+# This repository is both the UniXNU core (checked out at the workspace root) and the liuqin
+# device repository (checked out again at device/); board.toml and configs/ at the root are the
+# Format 2 board layer for the macOS 27.3 profile.
+
+on:
+  workflow_dispatch:
+    inputs:
+      steps:
+        description: "Build scope: full (kernel + package + firmware + payload + boot.img) or kernel"
+        required: true
+        default: full
+        type: choice
+        options:
+          - full
+          - kernel
+      reuse_policies:
+        description: "Reuse the signed root policy headers shipped in scripts/policies/macos-27.3-26C5035r"
+        type: boolean
+        default: true
+      unique_chip_id:
+        description: "Platform seed for the device tree (hex)"
+        required: false
+        default: "0x84750A0B0C0D0001"
+      xcode:
+        description: "Xcode version of the runner image (/Applications/Xcode_<version>.app): 26.6 on macos-26, 26.3 on macos-15"
+        required: true
+        default: "26.6"
+      runner:
+        description: "Runner label: macos-26 or macos-15 (both arm64; pick whichever has capacity)"
+        required: true
+        default: "macos-26"
+        type: choice
+        options:
+          - macos-26
+          - macos-15
+
+permissions:
+  contents: read
+
+concurrency:
+  group: liuqin-macos-${{ github.ref }}-${{ inputs.steps }}
+  cancel-in-progress: false
+
+env:
+  HOMEBREW_NO_AUTO_UPDATE: 1
+  HOMEBREW_NO_INSTALL_CLEANUP: 1
+  HOMEBREW_NO_ENV_HINTS: 1
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  build:
+    # macos-26 / macos-15 are both arm64; selectable because macos-26 capacity is often exhausted.
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: 360
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_${{ inputs.xcode }}.app/Contents/Developer
+      UNIXNU_DEVICE: ${{ github.workspace }}/device
+      UNIXNU_UEFI: ${{ github.workspace }}/uefi-sheng
+      GITHUB_TOKEN: ${{ github.token }}
+      UNIXNU_UNIQUE_CHIP_ID: ${{ inputs.unique_chip_id }}
+      UNIXNU_LAB_PASSWORD: ${{ secrets.UNIXNU_LAB_PASSWORD != '' && secrets.UNIXNU_LAB_PASSWORD || 'unixnu' }}
+      LIUQIN_ATH12K_SHARED: ${{ github.workspace }}/ath12k-shared
+      LIUQIN_LINUX_ATH11K: ${{ github.workspace }}/linux-ath11k
+    steps:
+      - name: Check out UniXNU core (this repository)
+        uses: actions/checkout@v4
+        with:
+          path: .
+          persist-credentials: false
+
+      - name: Check out the liuqin device repository
+        uses: actions/checkout@v4
+        with:
+          path: device
+          persist-credentials: false
+
+      - name: Check out UniXNU/uefi-sheng
+        if: ${{ inputs.steps == 'full' }}
+        uses: actions/checkout@v4
+        with:
+          repository: UniXNU/uefi-sheng
+          ref: b303410c8e401fc9419ae65a024356ed09a438ef
+          path: uefi-sheng
+          persist-credentials: false
+
+      - name: Initialize uefi-sheng submodules (excluding Binaries)
+        if: ${{ inputs.steps == 'full' }}
+        working-directory: uefi-sheng
+        run: |
+          auth=$(printf 'x-access-token:%s' "$GITHUB_TOKEN" | base64 | tr -d '\r\n')
+          echo "::add-mask::$auth"
+          GITHUB_AUTH_HEADER="AUTHORIZATION: basic $auth" \
+            git --config-env=http.https://github.com/.extraheader=GITHUB_AUTH_HEADER \
+            submodule update --init --depth 1 -- \
+            Common/Mu Common/Mu_OEM_Sample Mu_Basecore Silicium-ACPI \
+            Silicon/Silicium/OpensslPkg/Library/OpensslLib/openssl
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: Install host tools
+        run: |
+          brew install llvm lld mtools dtc nasm glslang bison shaderc spirv-tools pkgconf openssl@3 zstd blacktop/tap/ipsw
+          echo "$(brew --prefix bison)/bin" >> "$GITHUB_PATH"
+          if ! command -v unifdef >/dev/null; then
+            brew install unifdef
+            echo "$(brew --prefix unifdef)/bin" >> "$GITHUB_PATH"
+          fi
+
+      - name: Install Rust 1.98.0 + rust-src (for the AdrenoMetal bridge)
+        if: ${{ inputs.steps == 'full' }}
+        run: |
+          if ! command -v rustup >/dev/null; then
+            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none
+          fi
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          rustup toolchain install 1.98.0 --profile minimal --component rust-src
+          rustup run 1.98.0 rustc --version
+
+      - name: Fetch Ath12kWifi shared ABI & Linux v7.0.14 ath11k/MHI/QMI sources
+        if: ${{ inputs.steps == 'full' }}
+        run: |
+          # Pinned: UniXNU/Ath12kWifi is a moving ABI that drivers/LiuqinWifi/LiuqinWifiPlatform.cpp
+          # implements against by struct layout; 61c3fac122cc (2026-11-27) is the commit the verified
+          # liuqin images were built from.
+          git init --quiet ath12k-shared
+          git -C ath12k-shared remote add origin https://github.com/UniXNU/Ath12kWifi.git
+          git -C ath12k-shared fetch --quiet --depth 1 origin 61c3fac122ccfdc54c4adc70eae93c545918928c
+          git -C ath12k-shared checkout --quiet FETCH_HEAD
+          git clone --depth 1 --branch v7.0.14 --filter=blob:none --sparse https://github.com/gregkh/linux.git linux-ath11k
+          git -C linux-ath11k sparse-checkout set \
+            drivers/net/wireless/ath \
+            drivers/bus/mhi \
+            drivers/soc/qcom \
+            include/linux \
+            include/net \
+            include/uapi/linux \
+            include/kunit \
+            include/crypto \
+            lib
+
+      - name: Report toolchain
+        run: |
+          sw_vers
+          uname -m
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-version
+          xcrun --sdk macosx --show-sdk-version
+          python3 --version
+          df -h "$GITHUB_WORKSPACE"
+
+      - name: Resolve configuration and fetch sources
+        id: status
+        run: |
+          ./unixnu defconfig liuqin_macos_defconfig -D device --os macos-27
+          ./unixnu fetch -D device --os macos-27
+          ./unixnu status --json -D device --os macos-27 > "$RUNNER_TEMP/status.json"
+          ./unixnu status -D device --os macos-27
+
+      - name: Restore macOS Data seed
+        id: seed_cache
+        if: ${{ inputs.steps == 'full' }}
+        uses: actions/cache/restore@v4
+        with:
+          path: out/liuqin/macos-27.3-26C5035r/liuqin_macos/runtime/data.dbr
+          key: liuqin-macos27-data-v1-${{ hashFiles('scripts/make-macos-data-seed.py', 'scripts/seed-data-grow.py', 'board.toml') }}
+
+      - name: Prepare macOS installation (Data seed + root policies)
+        id: prepare
+        if: ${{ inputs.steps == 'full' }}
+        env:
+          REUSE_POLICIES: ${{ inputs.reuse_policies }}
+        run: |
+          if [ "$REUSE_POLICIES" = true ]; then
+            python3 device/scripts/prepare-macos-install.py --reuse-policies
+          else
+            python3 device/scripts/prepare-macos-install.py
+          fi
+
+      - name: Save macOS Data seed
+        if: ${{ inputs.steps == 'full' && steps.prepare.outcome == 'success' }}
+        uses: actions/cache/save@v4
+        with:
+          path: out/liuqin/macos-27.3-26C5035r/liuqin_macos/runtime/data.dbr
+          key: ${{ steps.seed_cache.outputs.cache-primary-key }}
+
+      - name: Build kernel, package, firmware, payload and boot.img
+        id: release
+        if: ${{ inputs.steps == 'full' }}
+        working-directory: device
+        run: |
+          CNT=$(echo | xcrun --sdk iphoneos clang -arch arm64e -dM -E -x c /dev/null | grep -c '__ARM_ARCH_8_2__' || true)
+          echo "clang arm64e __ARM_ARCH_8_2__ count: $CNT"
+          if [ "$CNT" = "0" ]; then
+            export XNU_EXTRA_CFLAGS="-Wno-reserved-identifier -Wno-pre-c11-compat -Wno-missing-designated-field-initializers -Wno-suggest-override -Wno-unnecessary-virtual-specifier -Wno-suggest-destructor-override -Wno-ms-bitfield-padding -D__ARM_ARCH_8_2__=1 -D__ARM_ARCH_8_3__=1 -D__ARM_ARCH_8_4__=1 -D__ARM_ARCH_8_5__=1"
+            echo "XNU_EXTRA_CFLAGS=$XNU_EXTRA_CFLAGS"
+          fi
+          scripts/package.sh --os macos-27 --uefi "$UNIXNU_UEFI"
+
+      - name: Build kernel only
+        id: kernel
+        if: ${{ inputs.steps == 'kernel' }}
+        run: |
+          CNT=$(echo | xcrun --sdk iphoneos clang -arch arm64e -dM -E -x c /dev/null | grep -c '__ARM_ARCH_8_2__' || true)
+          echo "clang arm64e __ARM_ARCH_8_2__ count: $CNT"
+          if [ "$CNT" = "0" ]; then
+            export XNU_EXTRA_CFLAGS="-Wno-reserved-identifier -Wno-pre-c11-compat -Wno-missing-designated-field-initializers -Wno-suggest-override -Wno-unnecessary-virtual-specifier -Wno-suggest-destructor-override -Wno-ms-bitfield-padding -D__ARM_ARCH_8_2__=1 -D__ARM_ARCH_8_3__=1 -D__ARM_ARCH_8_4__=1 -D__ARM_ARCH_8_5__=1"
+            echo "XNU_EXTRA_CFLAGS=$XNU_EXTRA_CFLAGS"
+          fi
+          ./unixnu build kernel -D device --os macos-27
+
+      - name: Prelink mapping summary
+        if: always() && steps.status.outcome == 'success'
+        run: |
+          LOG=$(find out/liuqin -name prelink.log | head -1)
+          if [ -n "$LOG" ]; then
+            echo "== $LOG"
+            tail -n 20 "$LOG"
+          fi
+          REPORT=$(find out/liuqin -path '*/kernel/kernel.json' | head -1)
+          if [ -n "$REPORT" ]; then
+            python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); s,m=d.get("stubbed",{}),d.get("missing",{}); print("mapping_complete:", d.get("mapping_complete"), "allow_missing:", d.get("allow_missing")); print("stubbed targets:", sum(len(v) for v in s.values()), "missing targets:", sum(len(v) for v in m.values()))' "$REPORT"
+          fi
+
+      - name: Upload boot.img and kernel diagnostics
+        if: always() && steps.release.outcome == 'success'
+        uses: actions/upload-artifact@v4
+        with:
+          name: liuqin-macos27-bootimg-${{ github.run_attempt }}
+          path: |
+            out/liuqin/*/*/boot/boot.img
+            out/liuqin/*/*/payload/payload.img
+            out/liuqin/*/*/payload/payload.json
+            out/liuqin/*/*/kernel/kernel.json
+            out/liuqin/*/*/package.manifest.json
+            out/liuqin/*/*/runtime/inputs.json
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Print failure logs inline
+        if: failure()
+        run: |
+          for f in $(find out/liuqin -name '*.log' | sort); do
+            if grep -qE "error:|Undefined symbols|failed|regression|Traceback|AssertionError" "$f" 2>/dev/null; then
+              echo "=== $f (tail) ==="
+              tail -n 40 "$f"
+            fi
+          done
+
+      - name: Upload build logs
+        if: always() && steps.status.outcome == 'success'
+        uses: actions/upload-artifact@v4
+        with:
+          name: liuqin-macos27-logs-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/status.json
+            out/liuqin/*/*/logs/*.log
+            out/liuqin/*/*/kernel/*.json
+            out/liuqin/*/*/package/*.log
+          if-no-files-found: warn
+          retention-days: 7
+
+      - name: Clean Apple inputs
+        if: always()
+        run: rm -rf out/ipsw out/feeds
+
+      - name: Summary
+        if: always()
+        run: |
+          {
+            echo "## Xiaomi Pad 6 Pro (liuqin, SM8475) — macOS 27.3 (26C5035r, arm64e)"
+            echo
+            echo "| Step | Result |"
+            echo "| --- | --- |"
+            echo "| resolve & fetch | ${{ steps.status.outcome }} |"
+            echo "| prepare installation | ${{ steps.prepare.outcome }} |"
+            echo "| release (kernel, package, firmware, payload, boot.img) | ${{ steps.release.outcome }} |"
+            echo "| kernel only | ${{ steps.kernel.outcome }} |"
+            echo
+            xcodebuild -version > "$RUNNER_TEMP/xcode-version.txt"
+            head -n 1 "$RUNNER_TEMP/xcode-version.txt"
+          } >> "$GITHUB_STEP_SUMMARY"
