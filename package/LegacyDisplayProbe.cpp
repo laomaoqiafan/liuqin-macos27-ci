@@ -668,31 +668,51 @@ void busyReport(void *, wait_result_t) {
 }  // namespace
 
 void native_legacy_display_late_probe(void) {
+    printf("LP: 0 enter pending=%p\n", pendingLegacyDisplay);
     {thread_t thread = nullptr; if (kernel_thread_start(busyReport, nullptr, &thread) == KERN_SUCCESS) thread_deallocate(thread);}
     // First: AppleImage4's start on /defaults waits forever for an IOAESAccelerator, blocking IOKit quiet for 240s.
     if (sheng_software_aes_probe) sheng_software_aes_probe();
+    printf("LP: 2 aes\n");
     // en0 (ShengEthernet.cpp): IOTimeSyncFamily takes its clock identifier from an IOEthernetInterface and clocksyncd waits for
     // it before WindowServer's TimeSync clock can start, so the interface is brought up early.
     if (sheng_ethernet_probe) sheng_ethernet_probe();
+    printf("LP: 3 eth\n");
     native_keystore_probe();
+    printf("LP: 4 keystore\n");
     sheng_cpufreq_probe();
+    printf("LP: 5 cpufreq\n");
     if (sheng_thermal_probe) sheng_thermal_probe();
     if (sheng_thermal_level_probe) sheng_thermal_level_probe();
+    printf("LP: 6 thermal\n");
     sheng_board_clock_probe();
+    printf("LP: 7 boardclock\n");
     sheng_dpu_probe();
+    printf("LP: 8 dpu\n");
     native_touch_probe();
+    printf("LP: 9 touch\n");
     sheng_usb_probe();
+    printf("LP: 10 usb\n");
     sheng_adsp_probe();
+    printf("LP: 11 adsp\n");
     sheng_battery_probe();
+    printf("LP: 12 battery\n");
     sheng_audio_probe();
+    printf("LP: 13 audio\n");
     liuqin_adreno_start_optional();
+    printf("LP: 14 adreno\n");
     if (liuqin_wifi_start_optional) liuqin_wifi_start_optional();
+    printf("LP: 15 wifi\n");
     if (sheng_bluetooth_probe) sheng_bluetooth_probe();
+    printf("LP: 16 bt\n");
     sheng_buttons_probe();
+    printf("LP: 17 buttons\n");
     sheng_backlight_probe();
+    printf("LP: 18 backlight\n");
     native_hid_input_probe();
-    IOService *display=pendingLegacyDisplay;if(!display){native_legacy_display_checkpoint();return;}pendingLegacyDisplay=nullptr;
+    printf("LP: 19 hid\n");
+    IOService *display=pendingLegacyDisplay;printf("LP: 20 display=%p\n", display);if(!display){native_legacy_display_checkpoint();return;}pendingLegacyDisplay=nullptr;
     native_legacy_surface_status=OSKextLoadKextWithIdentifier("com.apple.iokit.IOSurface");
+    printf("LP: 21 iosurface load=%d\n", (int)native_legacy_surface_status);
     // The IOSurface root service: iOS and iPadOS name it IOCoreSurfaceRoot; macOS leaves it unnamed, so its name is its class,
     // IOSurfaceRoot. IONameMatch takes either.
     OSDictionary *matching=OSDictionary::withCapacity(1);
@@ -704,12 +724,13 @@ void native_legacy_display_late_probe(void) {
         for(const OSObject *name:names)if(name)name->release();
     }
     IOService *surface=matching?IOService::waitForMatchingService(matching,5000000000ULL):nullptr;
-    native_legacy_surface_found=surface!=nullptr;OSSafeReleaseNULL(surface);OSSafeReleaseNULL(matching);
+    native_legacy_surface_found=surface!=nullptr;printf("LP: 22 surface found=%u\n", native_legacy_surface_found);OSSafeReleaseNULL(surface);OSSafeReleaseNULL(matching);
     PE_Video video={};
     if(!native_legacy_surface_status && native_legacy_surface_found && !PE_current_console(&video)
         && video.v_baseAddr && video.v_width && video.v_height && video.v_depth==32
         && !video.v_rotate && video.v_width<=16384 && video.v_height<=16384
         && video.v_rowBytes>=video.v_width*4 && video.v_rowBytes<=UINT64_MAX/video.v_height) {
+        printf("LP: 23 fb %ux%u base=%lx\n", (unsigned)video.v_width, (unsigned)video.v_height, (unsigned long)video.v_baseAddr);
         native_legacy_video_base=video.v_baseAddr;native_legacy_video_bytes=video.v_rowBytes*video.v_height;
         // A real firmware framebuffer resource, with addresses and extent
         // obtained from the actual GOP handoff. It has no invented compatible,
@@ -733,6 +754,7 @@ void native_legacy_display_late_probe(void) {
             }
 #endif
             nubAttached=nub->attach(parent);if(nubAttached)nubStarted=nub->start(parent);
+            printf("LP: 24 nub attached=%d started=%d\n", (int)nubAttached, (int)nubStarted);
             if(nubStarted) {
                 unsigned phase=0;PE_parse_boot_argn("offline-legacy-phase",&phase,sizeof(phase));
                 if(phase==4) {
@@ -745,6 +767,7 @@ void native_legacy_display_late_probe(void) {
                         nub->setName("gop-display",gIODTPlane);dtAttached=nub->attachToParent(displayTreeParent,gIODTPlane);
                     }
                     OSSafeReleaseNULL(data);native_legacy_dt_attached=dtAttached;
+                    printf("LP: 25 dtAttached=%d\n", (int)dtAttached);
                 }
                 if(phase==3) {
                     IOService *presenter=native_gop_presenter_create();bool presenterAttached=false;
@@ -755,12 +778,16 @@ void native_legacy_display_late_probe(void) {
                     } else {if(presenterAttached)presenter->detach(nub);OSSafeReleaseNULL(presenter);}
                 } else {
                     SInt32 score=0;native_legacy_probe_match=(phase!=4 || dtAttached) && display->probe(nub,&score)==display;
+                    printf("LP: 26 probe=%u\n", native_legacy_probe_match);
                     if(native_legacy_probe_match)attached=display->attach(nub);
+                    printf("LP: 27 attached=%d\n", (int)attached);
                     if(attached){native_legacy_stage=5;started=display->start(nub);native_legacy_start_result=started;}
+                    printf("LP: 28 started=%d\n", (int)started);
                     if(started && phase==4) {
                         activeLegacyDisplay=display;activeGOPNub=nub;native_legacy_stage=10;
                         {
                             unsigned gpu=0;PE_parse_boot_argn("fb-gpu",&gpu,sizeof gpu);
+                            printf("LP: 29 fb-gpu=%u\n", gpu);
                             if(gpu==1) {
                                 IOService *handoff=native_gop_presenter_create();
                                 // Not a child of the display subsystem's node: the original display code enumerates that node's children (int-075/077:
