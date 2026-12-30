@@ -66,9 +66,17 @@ PYFIX
 export PYTHONPATH="$WORK/pyfix${PYTHONPATH:+:$PYTHONPATH}"
 log "sitecustomize: raw.githubusercontent.com -> api.github.com"
 
+# ---- github over flaky cn links: HTTP/1.1 + generous buffer; brew from USTC mirror when reachable
+git config --global http.version HTTP/1.1
+git config --global http.postBuffer 524288000
+export HOMEBREW_BREW_GIT_REMOTE="https://mirrors.ustc.edu.cn/brew.git"
+export HOMEBREW_CORE_GIT_REMOTE="https://mirrors.ustc.edu.cn/homebrew-core.git"
+export HOMEBREW_API_DOMAIN="https://mirrors.ustc.edu.cn/homebrew-bottles/api"
+export HOMEBREW_BOTTLE_DOMAIN="https://mirrors.ustc.edu.cn/homebrew-bottles"
+
 # ---- 1. Homebrew
 if [ ! -x /opt/homebrew/bin/brew ]; then
-  log "installing Homebrew"
+  log "installing Homebrew (USTC mirror)"
   if curl -fsSL -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github.raw" -o /tmp/brew_install.sh "https://api.github.com/repos/Homebrew/install/contents/install.sh"; then
     NONINTERACTIVE=1 /bin/bash /tmp/brew_install.sh || { log "Homebrew install failed"; exit 1; }
   else
