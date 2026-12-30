@@ -235,18 +235,30 @@ static void wdt_ping(const char *how, uint64_t ms) {
   printf("wdt ping %u %s %llums timer=%llu ipi=%llu stage=%s\n", (unsigned)boot_reset_wdt_stats[3], how, (unsigned long long)ms,
          (unsigned long long)armcpu_timer_interrupts, (unsigned long long)armcpu_ipi_interrupts, lq_boot_stage);
 }
-// Polls the raw counter and yields to the scheduler instead of sleeping. It runs at a low priority so it only gets the
-// CPU while nothing else is runnable: a MAXPRI_KERNEL poller that never blocks starved the lower-priority kernel thread
-// the bootstrap thread was waiting for (the boot then stopped right after the trust caches).
-static void wdt_poll_thread(void *arg, wait_result_t wr) {
-  (void)arg; (void)wr;
-  const uint64_t now = wdt_cnt();
-  if (!wdt_sleep_ok && now >= wdt_next_ping) {
-    wdt_next_ping = now + 10 * wdt_hz();
-    wdt_ping("poll", 0);
+// Called from the idle loop (patched into processor_idle()) whenever the CPU has nothing to do. It needs no thread of
+// its own and no timer: 10 s of raw counter after the previous ping it pings, and every 10 s it prints the state of the
+// architectural timer, so the tail of the screen shows whether timer interrupts reach the kernel at all. (A poller
+// thread could not do this: at MAXPRI_KERNEL it starved a thread bootstrap was waiting for, at a low priority it never
+// got the CPU while some kernel thread was spinning.)
+void lq_idle_hook(void) {
+  static uint64_t last_ping, last_print;
+  const uint64_t now = wdt_cnt(), hz = wdt_hz();
+  if (wdt_sleep_ok) return;
+  if (!last_ping || now - last_ping >= 10 * hz) {
+    last_ping = now;
+    wdt_ping("idle", 0);
   }
-  if (wdt_sleep_ok) {for (;;) IOSleep(3600000);}   // timed waits work: the sleeping thread feeds the timer from now on
-  thread_yield_with_continuation(wdt_poll_thread, NULL);
+  if (!last_print || now - last_print >= 10 * hz) {
+    last_print = now;
+    uint64_t ctl = 0, cval = 0, hppir = 0, daif = 0;
+    __asm__ volatile("mrs %0, cntv_ctl_el0" : "=r"(ctl));
+    __asm__ volatile("mrs %0, cntv_cval_el0" : "=r"(cval));
+    __asm__ volatile("mrs %0, icc_hppir1_el1" : "=r"(hppir));
+    __asm__ volatile("mrs %0, daif" : "=r"(daif));
+    printf("LQ idle t=%llus hz=%llu ctl=0x%llx cval-cnt=%lld hppir=0x%llx daif=0x%llx stage=%s\n",
+           (unsigned long long)((now - wdt_start) / hz), (unsigned long long)hz, (unsigned long long)ctl,
+           (long long)(cval - now), (unsigned long long)hppir, (unsigned long long)daif, lq_boot_stage);
+  }
 }
 // The regular feeder: IOSleep() blocks, so this thread holds no CPU between pings. It also tells whether the kernel's
 // timed wakeups work at all (IOSleep() is a timed wait once interrupts and preemption are enabled).
@@ -278,6 +290,13 @@ int boot_reset_watchdog(uint32_t deadline, char *text, unsigned cap) {
   if (inherited) {
     // Firmware armed and enabled the timer: do not re-arm it, only keep it fed.
     boot_reset_wdt_stats[1] = (int32_t)smc2(GunyahWdtPing, 0, 0, NULL);
+    // Ask the hypervisor for a much longer timeout. If SET_TIME is accepted while armed, the tablet survives phases
+    // in which the CPU never idles and the idle feeder cannot run; the result says whether it was.
+    const int64_t stretch = (int64_t)smc2(GunyahWdtSetTime, 3600000, 3600000, NULL);
+    uint64_t after = 0;
+    const int64_t status2 = (int64_t)smc2(GunyahWdtStatus, 0, 0, &after);
+    printf("wdt: SET_TIME(3600000 ms) -> %lld, status %lld, last ping %llu ms ago, hz %llu\n", (long long)stretch, (long long)status2,
+           (unsigned long long)after, (unsigned long long)wdt_hz());
   } else {
     smc2(GunyahWdtControl, GunyahWdtDisable, 0, NULL);
     boot_reset_wdt_stats[1] = (int32_t)smc2(GunyahWdtSetTime, GunyahWdtTimeoutMs, GunyahWdtTimeoutMs, NULL);
@@ -288,8 +307,6 @@ int boot_reset_watchdog(uint32_t deadline, char *text, unsigned cap) {
   wdt_next_ping = 0;
   thread_t thread;
   if (kernel_thread_start_priority(wdt_sleep_thread, NULL, MAXPRI_KERNEL, &thread) != KERN_SUCCESS) {snprintf(text, cap, "watchdog: no sleep thread"); return 3;}
-  thread_deallocate(thread);
-  if (kernel_thread_start_priority(wdt_poll_thread, NULL, 10, &thread) != KERN_SUCCESS) {snprintf(text, cap, "watchdog: no poll thread"); return 3;}
   thread_deallocate(thread);
   boot_reset_wdt_stats[2] = inherited ? 0 : (int32_t)smc2(GunyahWdtControl, GunyahWdtEnable, 0, NULL);
   snprintf(text, cap, "watchdog: armed %d inherited %u, pings until %us, bite 60 s later (last ping %llu ms ago)", (int)boot_reset_wdt_stats[2],
