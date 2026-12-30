@@ -409,7 +409,6 @@ diff --git a/iokit/bsddev/IOKitBSDInit.cpp b/iokit/bsddev/IOKitBSDInit.cpp
  
  	PE_parse_boot_argn("wdt", &wdt, sizeof(wdt));
 +	IOLog("IOFindBSDRoot: waiting for root media\n");
-+	unsigned lqRounds = 0;
  	do {
  		t.tv_sec = ROOTDEVICETIMEOUT;
  		t.tv_nsec = 0;
@@ -417,6 +416,7 @@ diff --git a/iokit/bsddev/IOKitBSDInit.cpp b/iokit/bsddev/IOKitBSDInit.cpp
 -		service = IOService::waitForService( matching, &t );
 +		service = IOService::copyMatchingService(matching);
 +		if (!service) {
++			static unsigned lqRounds;
 +			if ((lqRounds++ % 3) == 0) {
 +				OSDictionary *mm = IOService::serviceMatching("IOMedia");
 +				OSIterator *ii = NULL;
