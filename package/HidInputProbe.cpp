@@ -194,10 +194,13 @@ void native_hid_input_probe(void) {
     if(!PE_parse_boot_argn("offline-hid-input",&enabled,sizeof(enabled)) || enabled!=1)return;
     if(native_hid_stage)return;
     native_hid_stage=1;
+    printf("HID: 0 enter\n");
     native_hid_load_status=OSKextLoadKextWithIdentifier("com.apple.iokit.IOHIDFamily");
+    printf("HID: 1 family load=%d\n", (int)native_hid_load_status);
     if(!native_hid_load_status)
         native_hid_matching_load_status=OSKext::loadKextWithIdentifier("com.apple.iokit.IOHIDEventDriver",
             true,false,kOSKextExcludeNone,kOSKextExcludeNone,nullptr);
+    printf("HID: 2 eventdriver load=%d\n", (int)native_hid_matching_load_status);
     native_hid_stage=2;
     const char *names[]={"IOHIDUserDevice","IOHIDEventDriver","IOHIDEventService","IOHIDResourceDeviceUserClient","IOHIDDevice"};
     for(unsigned i=0;i<5;++i) {
@@ -206,9 +209,14 @@ void native_hid_input_probe(void) {
         if(meta)native_hid_class_sizes[i]=meta->getClassSize();
         OSSafeReleaseNULL(name);
     }
+    printf("HID: 3 class sizes=%u/%u/%u/%u/%u\n", native_hid_class_sizes[0],native_hid_class_sizes[1],
+           native_hid_class_sizes[2],native_hid_class_sizes[3],native_hid_class_sizes[4]);
     if(native_hid_load_status==0) {
         OSDictionary *match=IOService::serviceMatching("IOHIDResource");
-        IOService *resource=match?IOService::waitForMatchingService(match,5000000000ULL):nullptr;
+        printf("HID: 4 matching=%p\n", match);
+        /* Non-blocking: the 5 s deadline wait never times out on this port (timer wakeups). */
+        IOService *resource=match?IOService::copyMatchingService(match):nullptr;
+        printf("HID: 5 resource=%p\n", resource);
         native_hid_resource_found=resource!=nullptr;
         unsigned sendHome=0;PE_parse_boot_argn("offline-hid-home",&sendHome,sizeof(sendHome));
         if(resource && sendHome==1 && native_hid_class_sizes[4]==208) {
@@ -248,6 +256,7 @@ void native_hid_input_probe(void) {
         }
         OSSafeReleaseNULL(resource);OSSafeReleaseNULL(match);
     }
+    printf("HID: 6 done found=%u\n", native_hid_resource_found);
     native_hid_stage=3;native_hid_checkpoint();
 }
 }
