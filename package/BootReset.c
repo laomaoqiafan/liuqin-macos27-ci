@@ -10,6 +10,7 @@
 #include <kern/sched.h>
 #include <kern/startup.h>
 #include <kern/misc_protos.h>
+#include <kern/sched_prim.h>
 #include <pexpert/pexpert.h>
 #include "BootResetCore.h"
 #include "BootPower.h"
@@ -219,16 +220,20 @@ enum {GunyahWdtControl = 0x86000005u, GunyahWdtStatus = 0x86000006u, GunyahWdtPi
       GunyahWdtEnable = 3, GunyahWdtDisable = 2, GunyahWdtTimeoutMs = 32000};
 volatile int32_t boot_reset_wdt_stats[4];   // [0] status call result, [1] set-time result, [2] enable result, [3] pings sent
 static uint32_t wdt_deadline;
+static uint64_t wdt_start, wdt_next_ping;
+// Polls the timebase and yields to the scheduler instead of sleeping: at EARLY_BOOT the kernel timer wakeups are not
+// running yet, so IOSleep() never returned and only the first ping was ever sent (the timer then bit 60 s later).
 static void wdt_thread(void *arg, wait_result_t wr) {
   (void)arg; (void)wr;
   uint64_t f = 0; __asm__ volatile("mrs %0, cntfrq_el0" : "=r"(f)); if (!f) f = 19200000;
-  const uint64_t start = mach_absolute_time();
-  while (!wdt_deadline || (mach_absolute_time() - start) / f < wdt_deadline) {
+  const uint64_t now = mach_absolute_time();
+  if ((!wdt_deadline || (now - wdt_start) / f < wdt_deadline) && now >= wdt_next_ping) {
+    wdt_next_ping = now + 10 * f;
     smc2(GunyahWdtPing, 0, 0, NULL);
     boot_reset_wdt_stats[3] = boot_reset_wdt_stats[3] + 1;
     printf("wdt ping %u\n", boot_reset_wdt_stats[3]);
-    IOSleep(10000);
   }
+  thread_yield_with_continuation(wdt_thread, NULL);
 }
 int boot_reset_watchdog(uint32_t deadline, char *text, unsigned cap) {
   uint64_t since = 0;
@@ -246,6 +251,8 @@ int boot_reset_watchdog(uint32_t deadline, char *text, unsigned cap) {
   }
   if (boot_reset_wdt_stats[1]) {snprintf(text, cap, "watchdog: prepare %d, not armed", (int)boot_reset_wdt_stats[1]); return 2;}
   wdt_deadline = deadline;
+  wdt_start = mach_absolute_time();
+  wdt_next_ping = wdt_start;
   thread_t thread;
   if (kernel_thread_start_priority(wdt_thread, NULL, MAXPRI_KERNEL, &thread) != KERN_SUCCESS) {snprintf(text, cap, "watchdog: no thread"); return 3;}
   thread_deallocate(thread);
