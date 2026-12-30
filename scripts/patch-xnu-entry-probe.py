@@ -359,6 +359,7 @@ def assemble(source, va, symbols, workdir):
 
 
 def main():
+    global CAVES, PANIC_CAVE_END
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('kernel', type=Path, help='the COPY of the kernel to patch in place')
     parser.add_argument('--reset-delay', type=int, default=6, help='seconds before the reset')
@@ -384,7 +385,6 @@ def main():
             raise SystemExit(f'{va:#x} holds {word(va):#010x}, expected {value:#010x}: not the kernel these probes are for')
     if any(any(data[file_offset(va):file_offset(va) + CAVE_SIZE]) for va in CAVES.values()):
         # Other kernel layouts keep code in the padding next to the entry; pick a zero run in the entry segment instead.
-        global CAVES, PANIC_CAVE_END
         seg = next((s for s in SEGMENTS if s[0] <= START_FIRST_CPU < s[0] + s[1]), None)
         if seg is None:
             raise SystemExit('entry segment not found')
