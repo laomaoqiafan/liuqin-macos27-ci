@@ -12,7 +12,6 @@
 #include <kern/misc_protos.h>
 #include <kern/sched_prim.h>
 #include <pexpert/pexpert.h>
-#include <sys/msgbuf.h>
 #include "BootResetCore.h"
 #include "BootPower.h"
 
@@ -229,45 +228,28 @@ volatile const char * volatile lq_boot_stage = "kernel entry";
 extern volatile uint64_t armcpu_timer_interrupts, armcpu_ipi_interrupts;   // ArmCpu.cpp: interrupts it dispatched
 
 // Persistent log. Android's ramoops console zone is 0xa7000000 + 2 MiB on this board (console-size in the stock device
-// tree). A valid persistent_ram_buffer header at its start (sig "DBGC", start, size) makes the next Android boot publish
-// the zone as /sys/fs/pstore/console-ramoops-0, so the kernel message buffer survives the reboot that follows a hang and
-// can be read over adb instead of from photographs of the screen. The mirror is incremental (only the bytes appended to
-// the msgbuf ring since the previous call are copied) and is driven from the XNU printf path at every newline, so it
-// keeps up even when neither a thread nor the idle loop ever runs after the early boot. It stays off until boot_reset_arm
-// has mapped the zone: before that the VM system is not necessarily ready for ml_io_map.
-enum {LqRamoopsPa = 0xa7000000, LqRamoopsBytes = 0x200000, LqRamoopsHeader = 128};   // header: sig, start, size, aux[4]
+// tree). The zone starts with a Linux persistent_ram_buffer header (sig "DBGC", start, size, then data[] at offset 12);
+// keeping a valid header there makes the next Android boot publish the zone as /sys/fs/pstore/console-ramoops-0, so the
+// console text survives the reboot that follows a hang and can be read over adb instead of from photographs of the screen.
+// The text is appended from the XNU console_write() hook (line at a time), so it keeps up even when neither a thread nor
+// the idle loop ever runs after the early boot. It stays off until boot_reset_arm has mapped the zone: before that the VM
+// system is not necessarily ready for ml_io_map.
+enum {LqRamoopsPa = 0xa7000000, LqRamoopsBytes = 0x200000, LqRamoopsHeader = 12};
 static volatile uint8_t *lq_ramoops;
 static volatile uint32_t lq_log_on;
-static uint32_t lq_log_sent;
-void lq_log_flush(void) {
-  extern struct msgbuf *msgbufp;
-  if (!lq_log_on) return;
+static uint32_t lq_log_len;
+void lq_console_write(const char *s, int n) {
+  if (!lq_log_on || !s || n <= 0) return;
   if (!lq_ramoops) lq_ramoops = (volatile uint8_t *)ml_io_map(LqRamoopsPa, LqRamoopsBytes);
-  if (!lq_ramoops || !msgbufp || !msgbufp->msg_bufc) return;
-  const uint32_t size = (uint32_t)msgbufp->msg_size;
-  if (!size || size > LqRamoopsBytes - LqRamoopsHeader) return;
-  const uint32_t bufx = (uint32_t)msgbufp->msg_bufx;
-  if (bufx > size || bufx == lq_log_sent) return;
+  if (!lq_ramoops) return;
+  const uint32_t limit = LqRamoopsBytes - LqRamoopsHeader;
+  if ((uint32_t)n > limit - lq_log_len) {lq_log_on = 0; return;}   // zone full: keep what is there
   volatile uint32_t *header = (volatile uint32_t *)lq_ramoops;
-  const char *ring = msgbufp->msg_bufc;
-  uint32_t total;
-  header[0] = 0;   // not a persistent_ram_buffer while it is rewritten
-  if (bufx > lq_log_sent) {
-    for (uint32_t i = lq_log_sent; i < bufx; i++) lq_ramoops[LqRamoopsHeader + i] = (uint8_t)ring[i];
-    lq_log_sent = bufx;
-    total = bufx;
-  } else {
-    // The ring wrapped since the last call: the oldest bytes are gone, copy what the ring holds in ring order.
-    for (uint32_t i = 0; i < size; i++) lq_ramoops[LqRamoopsHeader + i] = (uint8_t)ring[i];
-    lq_log_sent = bufx;
-    total = size;
-  }
-  const uint64_t aux[4] = {0x313030474f4c514cULL, size, (uint64_t)bufx, (uint64_t)(uint32_t)msgbufp->msg_bufr};   // "LQLOG001"
-  const uint8_t *a = (const uint8_t *)aux;
-  for (unsigned i = 0; i < sizeof aux; i++) lq_ramoops[16 + i] = a[i];   // byte stores: the mapping is device memory
+  for (int i = 0; i < n; i++) lq_ramoops[LqRamoopsHeader + lq_log_len + (uint32_t)i] = (uint8_t)s[i];   // byte stores: device memory
+  lq_log_len += (uint32_t)n;
   __asm__ volatile("dsb sy");
-  header[1] = 0;
-  header[2] = LqRamoopsHeader + total;
+  header[1] = 0;             // start
+  header[2] = lq_log_len;    // size
   __asm__ volatile("dsb sy");
   header[0] = 0x43474244u;   // PERSISTENT_RAM_SIG, "DBGC"
   __asm__ volatile("dsb sy");
@@ -277,7 +259,6 @@ static inline uint64_t wdt_hz(void) {uint64_t f = 0; __asm__ volatile("mrs %0, c
 static inline uint64_t wdt_cnt(void) {uint64_t v; __asm__ volatile("mrs %0, cntvct_el0" : "=r"(v)); return v;}
 static void wdt_ping(const char *how, uint64_t ms) {
   smc2(GunyahWdtPing, 0, 0, NULL);
-  lq_log_flush();
   boot_reset_wdt_stats[3] = boot_reset_wdt_stats[3] + 1;
   printf("wdt ping %u %s %llums timer=%llu ipi=%llu stage=%s\n", (unsigned)boot_reset_wdt_stats[3], how, (unsigned long long)ms,
          (unsigned long long)armcpu_timer_interrupts, (unsigned long long)armcpu_ipi_interrupts, lq_boot_stage);
