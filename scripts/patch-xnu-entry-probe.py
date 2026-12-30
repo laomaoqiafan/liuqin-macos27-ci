@@ -477,10 +477,17 @@ def main():
                 s = j
                 while s > 0 and blob[s - 1] == 0:
                     s -= 1
-                if (seg_va + s) % 8 == 0:
-                    found = seg_va + s
+                e = j + need
+                while e < len(blob) and blob[e] == 0:
+                    e += 1
+                # first 8-byte aligned start inside this run that still fits the code
+                start = s
+                while start + need <= e and (seg_va + start) % 8:
+                    start += 1
+                if start + need <= e:
+                    found = seg_va + start
                     break
-                i = j + need
+                i = e
             if found is None:
                 raise SystemExit(f'no zero cave for the {need:#x}-byte panic screen in the entry segment')
             PANIC_CAVE = found
