@@ -226,6 +226,7 @@ static void wdt_thread(void *arg, wait_result_t wr) {
   while (!wdt_deadline || (mach_absolute_time() - start) / f < wdt_deadline) {
     smc2(GunyahWdtPing, 0, 0, NULL);
     boot_reset_wdt_stats[3] = boot_reset_wdt_stats[3] + 1;
+    printf("wdt ping %u\n", boot_reset_wdt_stats[3]);
     IOSleep(10000);
   }
 }
