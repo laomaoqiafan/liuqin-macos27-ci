@@ -404,7 +404,7 @@ diff --git a/iokit/bsddev/IOKitBSDInit.cpp b/iokit/bsddev/IOKitBSDInit.cpp
  					continue;
  				}
  			}
-@@ -968,12 +970,53 @@
+@@ -968,12 +970,55 @@
  	}
  
  	PE_parse_boot_argn("wdt", &wdt, sizeof(wdt));
@@ -418,7 +418,7 @@ diff --git a/iokit/bsddev/IOKitBSDInit.cpp b/iokit/bsddev/IOKitBSDInit.cpp
 +		service = IOService::copyMatchingService(matching);
 +		if (!service) {
 +			static unsigned lqRounds;
-+			if ((lqRounds++ % 3) == 0) {
++			if (lqRounds++ == 0) {
 +				OSDictionary *mm = IOService::serviceMatching("IOMedia");
 +				OSIterator *ii = NULL;
 +				if (mm) ii = IOService::getMatchingServices(mm);
@@ -448,11 +448,13 @@ diff --git a/iokit/bsddev/IOKitBSDInit.cpp b/iokit/bsddev/IOKitBSDInit.cpp
 +					ri->release();
 +				}
 +				IOLog("IOFindBSDRoot: registry IOMedia=%u apfs=%u\n", total, apfs);
++				IOLog("IOFindBSDRoot: IOResources state=%x busy=%u\n", (unsigned)IOService::getResourceService()->getState(), IOService::getResourceService()->getBusyState());
 +			}
 +			{
-+				uint64_t v; __asm__ volatile("mrs %0, cntpct_el0" : "=r"(v));
-+				uint64_t end = v + 24000000ULL;
-+				do { __asm__ volatile("mrs %0, cntpct_el0" : "=r"(v)); } while (v < end);
++				/* liuqin: block instead of spinning; the single boot CPU must run the UFS publisher and IOKit matching threads. */
++				matching->retain();
++				service = IOService::waitForService(matching, NULL);
++				IOLog("IOFindBSDRoot: waitForService returned %p\n", service);
 +			}
 +		}
 +		if (false && (-1 != wdt) && (!service || (mountAttempts == 10))) {
