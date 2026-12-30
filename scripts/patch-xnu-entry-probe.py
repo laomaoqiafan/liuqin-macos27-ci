@@ -452,15 +452,43 @@ def main():
     for site, stage, _ in sites:
         struct.pack_into('<I', data, file_offset(site), branch(site, CAVES[stage]))
     if args.panic_screen:
+        if word(PANIC_VA) in (0, 0xFFFFFFFF):
+            raise SystemExit('panic() is not as expected')
         # Right after the last probe cave in use, so the padding is shared as tightly as possible.
         PANIC_CAVE = max(CAVES[stage] for _, stage, _ in sites) + CAVE_SIZE
-        if word(PANIC_VA) in (0, 0xFFFFFFFF) or any(data[file_offset(PANIC_CAVE):file_offset(PANIC_CAVE_END)]):
-            raise SystemExit('panic() or the panic screen padding is not as expected')
         with tempfile.TemporaryDirectory() as tmp:
             code, load, entry = assemble_c(ROOT / 'scripts/xnu-panic-screen.c', PANIC_CAVE, Path(tmp), kernel_names)
             common_entry = panic_common_entry(Path(tmp), code, load)
-        if load + len(code) > PANIC_CAVE_END:
-            raise SystemExit(f'panic screen is {len(code):#x} bytes at {load:#x}, the padding ends at {PANIC_CAVE_END:#x}')
+        if load + len(code) > PANIC_CAVE_END or any(data[file_offset(load):file_offset(load) + len(code)]):
+            # This kernel build's entry padding is too small for (or occupied by) the panic screen: find a zero run
+            # elsewhere in the entry segment, the same way the probe caves do when their fixed offsets are used.
+            seg = next((s for s in SEGMENTS if s[0] <= START_FIRST_CPU < s[0] + s[1]), None)
+            if seg is None:
+                raise SystemExit('entry segment not found for the panic screen')
+            seg_va, seg_size, seg_off, seg_filesize = seg
+            blob = bytes(data[seg_off:seg_off + seg_filesize])
+            need = len(code)
+            found = None
+            i = 0
+            while True:
+                j = blob.find(b'\x00' * need, i)
+                if j < 0:
+                    break
+                s = j
+                while s > 0 and blob[s - 1] == 0:
+                    s -= 1
+                if (seg_va + s) % 8 == 0:
+                    found = seg_va + s
+                    break
+                i = j + need
+            if found is None:
+                raise SystemExit(f'no zero cave for the {need:#x}-byte panic screen in the entry segment')
+            PANIC_CAVE = found
+            with tempfile.TemporaryDirectory() as tmp:
+                code, load, entry = assemble_c(ROOT / 'scripts/xnu-panic-screen.c', PANIC_CAVE, Path(tmp), kernel_names)
+                common_entry = panic_common_entry(Path(tmp), code, load)
+            if load < seg_va or load + len(code) > seg_va + seg_filesize or any(data[file_offset(load):file_offset(load) + len(code)]):
+                raise SystemExit(f'panic screen at {load:#x} does not fit its cave')
         if any(data[file_offset(load):file_offset(load) + len(code)]):
             raise SystemExit(f'Padding at {load:#x} is not empty')
         data[file_offset(load):file_offset(load) + len(code)] = code
