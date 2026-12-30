@@ -1430,6 +1430,24 @@ static void hostSlotsUpgrade (unsigned regionSlots, unsigned entries, bool wide)
 // Bring the live controller up for reading: map, SMMU pass-through for the UFS stream, take over
 // the request list, wake the device from UFS-PowerDown and wait for LUN 0 to be ready.
 // `why` receives a short reason on failure.
+// Busy-wait on the architected counter. v17 showed the boot thread never returns from IOSleep(50) after the wake SSU
+// command ("hb wake ok, sleep 50" then nothing): a delay long enough to block goes through assert_wait_deadline +
+// thread_block, and timer wakeups do not reach this kernel yet. A counter spin needs neither interrupts nor a timer.
+static void ufsSpinMs (unsigned ms)
+{
+  uint64_t hz = 0, start = 0;
+  __asm__ volatile ("mrs %0, cntfrq_el0" : "=r" (hz));
+  if (!hz) hz = 19200000;
+  __asm__ volatile ("mrs %0, cntvct_el0" : "=r" (start));
+  const uint64_t ticks = uint64_t (ms) * hz / 1000;
+  for (;;) {
+    uint64_t now = 0;
+    __asm__ volatile ("mrs %0, cntvct_el0" : "=r" (now));
+    if (now - start >= ticks) break;
+    __asm__ volatile ("yield" ::: "memory");
+  }
+}
+
 static bool hostBringUp (const char **why)
 {
   if (gHost.poisoned) {
@@ -1689,7 +1707,7 @@ static bool hostBringUp (const char **why)
       return false;
     }
     printf ("UfsRoot: hb wake ok, sleep 50\n");
-    IOSleep (50);
+    ufsSpinMs (50);
     printf ("UfsRoot: hb wake sleep done\n");
   }
   gRootDiagnostic.stage = "LUN ready";
@@ -1705,7 +1723,7 @@ static bool hostBringUp (const char **why)
       return true;
     }
     if (gHost.poisoned) break;
-    IOSleep (10);
+    ufsSpinMs (10);
   }
   gHost.ready = false;
   *why = "LUN 0 not ready";
@@ -2980,7 +2998,7 @@ static void publishThread (void *, wait_result_t)
           IOLog ("NativeUfs: %s volume %s still missing after %u s, window busy %u\n%s", device->windowLabel (), uuid,
                  tick / 10, device->getBusyState (), gRootMediaText);
         }
-        IOSleep (100);
+        ufsSpinMs (100);
       }
       IOLog ("NativeUfs: %s volume %s %s\n", device->windowLabel (), uuid, ready ? "ready" : "not ready");
       if (!ready) {
@@ -3051,7 +3069,7 @@ static void mediaReportThread (void *, wait_result_t)
     if (count >= 4) {
       break;
     }
-    IOSleep (100);
+    ufsSpinMs (100);
   }
   IOSleep (500);
   int used = snprintf (gMediaReport, sizeof (gMediaReport),
