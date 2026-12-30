@@ -284,7 +284,9 @@ extern "C" void native_source_storage_start(void)
         return;
     attempted = true;
     if (&boot_reset_install_platform) boot_reset_install_platform();
+    printf("SourceStorage: [1] load IOStorageFamily\n");
     OSReturn status = OSKextLoadKextWithIdentifier("com.apple.iokit.IOStorageFamily");
+    printf("SourceStorage: [2] IOStorageFamily %x\n", status);
     if (status != kOSReturnSuccess)
         panic("SourceStorage: IOStorageFamily load failed %x", status);
     const OSSymbol *name = OSSymbol::withCString("IOBlockStorageDevice");
@@ -298,30 +300,42 @@ extern "C" void native_source_storage_start(void)
     // firmware hands off the envelope; the trusted anchor is compiled in.
     if (!native_source_root_policies_load())
         panic("SourceStorage: root policy handoff or authentication failed");
+    printf("SourceStorage: [3] load apfs\n");
     status = OSKextLoadKextWithIdentifier("com.apple.filesystems.apfs");
+    printf("SourceStorage: [4] apfs %x\n", status);
     if (status != kOSReturnSuccess)
         panic("SourceStorage: APFS load failed %x", status);
+    printf("SourceStorage: [5] preModLoad\n");
     void *handle = OSMetaClass::preModLoad(g_kernel_kmod_info.name);
+    printf("SourceStorage: [6] preModLoad -> %p\n", handle);
     if (!handle) panic("SourceStorage: cannot begin class registration");
     source_storage_base_init();
     source_storage_ufs_init();
     source_storage_ram_init();
+    printf("SourceStorage: [7] class inits done\n");
     status = OSMetaClass::postModLoad(handle);
+    printf("SourceStorage: [8] postModLoad %x\n", status);
     if (status != kOSReturnSuccess)
         panic("SourceStorage: class registration failed %x", status);
 
+    printf("SourceStorage: [9] wait for IOPlatformExpertDevice\n");
     OSDictionary *matching = IOService::serviceMatching("IOPlatformExpertDevice");
     IOService *provider = matching ? IOService::waitForMatchingService(matching, 5000000000ULL) : nullptr;
+    printf("SourceStorage: [10] provider %p\n", provider);
     if (!provider) panic("SourceStorage: platform root unavailable");
     storageDriver = native_ufs_source_create();
+    printf("SourceStorage: [11] ufs service %p, init/attach/start\n", storageDriver);
     if (!storageDriver) panic("SourceStorage: cannot allocate UFS service");
     const char *step = !storageDriver->init() ? "init" : !storageDriver->attach(provider) ? "attach" :
                        !storageDriver->start(provider) ? "start" : nullptr;
+    printf("SourceStorage: [12] step %s root step %u failure %s\n", step ? step : "ok", native_ufs_root_step,
+           native_ufs_root_failure ? native_ufs_root_failure : "-");
     if (step)
         panic("SourceStorage: UFS %s failed (root step %u: %s)", step, native_ufs_root_step,
               native_ufs_root_failure ? native_ufs_root_failure : "no reason recorded");
     printf("SourceStorage: UFS started through public IOStorageFamily interface\n");
     start_data_disk(provider);
+    printf("SourceStorage: [13] data disk started\n");
     // The UFS log area exists from here on; the writer only runs with log=1.
     boot_log_tick(0);
     unsigned log = 0;
