@@ -140,7 +140,12 @@ def kernel_symbols(kernel):
     for line in subprocess.run([nm, '-n', kernel], capture_output=True, text=True, check=True).stdout.splitlines():
         parts = line.split()
         if len(parts) == 3:
-            table.setdefault(int(parts[0], 16), parts[2])
+            try:
+                address = int(parts[0], 16)
+            except ValueError:
+                # MH_FILESET kernels make llvm-nm print 'Symbols for ...' headings.
+                continue
+            table.setdefault(address, parts[2])
     return table
 
 
