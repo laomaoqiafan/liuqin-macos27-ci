@@ -326,8 +326,13 @@ extern "C" void native_source_storage_start(void)
     storageDriver = native_ufs_source_create();
     printf("SourceStorage: [11] ufs service %p, init/attach/start\n", storageDriver);
     if (!storageDriver) panic("SourceStorage: cannot allocate UFS service");
-    const char *step = !storageDriver->init() ? "init" : !storageDriver->attach(provider) ? "attach" :
-                       !storageDriver->start(provider) ? "start" : nullptr;
+    const bool ufsInit = storageDriver->init();
+    printf("SourceStorage: [11b] init %d, attach\n", ufsInit ? 1 : 0);
+    const bool ufsAttach = ufsInit && storageDriver->attach(provider);
+    printf("SourceStorage: [11c] attach %d, start\n", ufsAttach ? 1 : 0);
+    const bool ufsStart = ufsAttach && storageDriver->start(provider);
+    printf("SourceStorage: [11d] start %d\n", ufsStart ? 1 : 0);
+    const char *step = !ufsInit ? "init" : !ufsAttach ? "attach" : !ufsStart ? "start" : nullptr;
     printf("SourceStorage: [12] step %s root step %u failure %s\n", step ? step : "ok", native_ufs_root_step,
            native_ufs_root_failure ? native_ufs_root_failure : "-");
     if (step)
