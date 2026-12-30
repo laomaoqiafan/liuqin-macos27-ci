@@ -404,7 +404,7 @@ diff --git a/iokit/bsddev/IOKitBSDInit.cpp b/iokit/bsddev/IOKitBSDInit.cpp
  					continue;
  				}
  			}
-@@ -968,11 +970,51 @@
+@@ -968,12 +970,53 @@
  	}
  
  	PE_parse_boot_argn("wdt", &wdt, sizeof(wdt));
@@ -414,6 +414,7 @@ diff --git a/iokit/bsddev/IOKitBSDInit.cpp b/iokit/bsddev/IOKitBSDInit.cpp
  		t.tv_nsec = 0;
  		matching->retain();
 -		service = IOService::waitForService( matching, &t );
+-		if ((-1 != wdt) && (!service || (mountAttempts == 10))) {
 +		service = IOService::copyMatchingService(matching);
 +		if (!service) {
 +			static unsigned lqRounds;
@@ -441,7 +442,7 @@ diff --git a/iokit/bsddev/IOKitBSDInit.cpp b/iokit/bsddev/IOKitBSDInit.cpp
 +				if (ri) {
 +					while (IOService *sv = OSDynamicCast(IOService, ri->getNextObject())) {
 +						const char *cn = sv->getMetaClass()->getClassName();
-+						if (!strcmp(cn, "IOMedia")) total++;
++						if (strstr(cn, "Media")) total++;
 +						else if (!strncmp(cn, "AppleAPFS", 9)) { if (apfs < 4) IOLog("  apfs: %s name=%s busy=%u\n", cn, sv->getName(), sv->getBusyState()); apfs++; }
 +					}
 +					ri->release();
@@ -454,9 +455,11 @@ diff --git a/iokit/bsddev/IOKitBSDInit.cpp b/iokit/bsddev/IOKitBSDInit.cpp
 +				do { __asm__ volatile("mrs %0, cntpct_el0" : "=r"(v)); } while (v < end);
 +			}
 +		}
- 		if ((-1 != wdt) && (!service || (mountAttempts == 10))) {
++		if (false && (-1 != wdt) && (!service || (mountAttempts == 10))) {
++			/* liuqin: IOSetRecoveryBoot NVRAM write blocks this thread; keep polling instead. */
  #if !XNU_TARGET_OS_OSX || !defined(__arm64__)
  			PE_display_icon( 0, "noroot");
+ 			IOLog( "Still waiting for root device\n" );
 diff --git a/osfmk/console/serial_console.c b/osfmk/console/serial_console.c
 --- a/osfmk/console/serial_console.c
 +++ b/osfmk/console/serial_console.c
