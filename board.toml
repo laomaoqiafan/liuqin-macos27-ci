@@ -137,7 +137,7 @@ root_policies = "{tree}/build/sheng-source-storage/root-policies.bin"
 loader = "firmware"
 title = "macOS 27.3 (liuqin)"
 dram_size = "0x80000000"
-panic_screen = false
+panic_screen = true
 # macOS 27.3 runtime: source storage, display, HID, USB, CPU, GPU, audio, Wi-Fi and Bluetooth.
 # Kept under the 1000-byte command-line limit (DarwinBoot copies it into a 1024-byte buffer).
 kernel_args = [
@@ -206,6 +206,8 @@ kernel_args = [
   "ci-mps=0",
   "disable-watchdogd=1",
   "platform-sleep=1",
+  "vc-text=1",
+  "-v",
   # "lite" is the iPadOS job-isolation policy; macOS keeps its own launchd jobs.
   "build-tag=liuqin-macos27",
 ]
