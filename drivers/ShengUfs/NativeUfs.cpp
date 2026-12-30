@@ -1440,8 +1440,10 @@ static bool hostBringUp (const char **why)
     return true;
   }
   gRootDiagnostic.stage = "controller map";
+  printf ("UfsRoot: hb clocks\n");
   ensureUfsClocks ();
   gHost.hc = mapPhys (UFS_HC_BASE, UFS_HC_SIZE, gHost.hcMap);
+  printf ("UfsRoot: hb hc=%p\n", reinterpret_cast<void *> (gHost.hc));
   if (!gHost.hc) {
     *why = "controller map";
     return false;
@@ -1483,8 +1485,11 @@ static bool hostBringUp (const char **why)
   }
   if (!gHost.virt || !gHost.lock) {
     *why = !gHost.lock ? "dma buffer" : "DMA address/contiguity";
+    printf ("UfsRoot: hb dma failed lock=%p virt=%p\n", reinterpret_cast<void *> (gHost.lock), reinterpret_cast<void *> (gHost.virt));
     return false;
   }
+  printf ("UfsRoot: hb dma ok virt=%p phys=%llx bytes=%u\n", reinterpret_cast<void *> (gHost.virt),
+          (unsigned long long) gHost.phys, gHost.dmaBytes);
   const unsigned regionSlots = gHost.dmaBytes == kDmaBytes ? slots : gHost.dmaBytes == kDmaBytesEightSlots ? (slots < 8 ? slots : 8) : 1;
   hostSlotGeometryRegionA (regionSlots);
   hostSlotsInit (regionSlots, gHost.lock);
@@ -1493,8 +1498,11 @@ static bool hostBringUp (const char **why)
   cacheCivac (gHost.virt, gHost.dmaBytes);
   uint32_t report[3] = { 0, 0, 0 };
   gRootDiagnostic.stage = "SMMU and request list";
-  if (!hostStopQueue (why)) return false;
+  printf ("UfsRoot: hb stopQueue\n");
+  if (!hostStopQueue (why)) { printf ("UfsRoot: hb stopQueue failed %s\n", *why); return false; }
+  printf ("UfsRoot: hb smmu bypass\n");
   smmuBypassStream (0xe0, gHost.smmuMap, report, gHost.phys, gHost.dmaBytes);
+  printf ("UfsRoot: hb smmu done report=%x/%x/%x\n", report[0], report[1], report[2]);
   gHost.smmu = gHost.smmuMap->getVirtualAddress ();
   // The board's WiFi endpoint (wifi=2 or more) needs a pass-through stream of its own, set up here with the same code and at the same moment as the
   // storage stream: the registers of the stream matching group are not safe to touch from another thread later (a read of the first one never returned).
@@ -1583,6 +1591,7 @@ static bool hostBringUp (const char **why)
   uint32_t dpu = 0, scanout = 0;
   PE_parse_boot_argn ("dpu", &dpu, sizeof (dpu));
   PE_parse_boot_argn ("dpu-scanout", &scanout, sizeof (scanout));
+  printf ("UfsRoot: hb dpu=%u scanout=%u\n", dpu, scanout);
   if (dpu >= 2 || scanout) {
     const uintptr_t s = gHost.smmu;
     const uint32_t idr0 = read32 (s, 0x20), idr1 = read32 (s, 0x24);
@@ -1643,42 +1652,56 @@ static bool hostBringUp (const char **why)
   }
   uint32_t noUpgrade = 0;
   PE_parse_boot_argn ("ufs-no-upgrade", &noUpgrade, sizeof (noUpgrade));
+  printf ("UfsRoot: hb startQueue\n");
   if (!noUpgrade) hostSlotsUpgrade (regionSlots, entries, wide);
-  if (!hostStartQueue (why)) return false;
+  if (!hostStartQueue (why)) { printf ("UfsRoot: hb startQueue failed %s\n", *why); return false; }
   gRootDiagnostic.stage = "NOP OUT";
+  printf ("UfsRoot: hb nop\n");
   // NOP OUT proves the transport before touching the SCSI layer.
   if (hostNop () != kIOReturnSuccess) {
     gHost.ready = false;
     *why = "NOP OUT";
+    printf ("UfsRoot: hb nop failed ocs=%u polls=%u db=%u is=%u\n", gRootDiagnostic.ocs, gRootDiagnostic.polls,
+            gRootDiagnostic.dbSeen, gRootDiagnostic.isSeen);
     return false;
   }
+  printf ("UfsRoot: hb nop ok, power query\n");
   uint32_t power = 0;
   gRootDiagnostic.stage = "power mode query";
   if (hostQueryRead (0x03, 0x02, &power) != kIOReturnSuccess) {
     gHost.ready = false;
     *why = "power mode query";
+    printf ("UfsRoot: hb power query failed ocs=%u scsi=%x\n", gRootDiagnostic.ocs, gRootDiagnostic.scsi);
     return false;
   }
   gRootDiagnostic.power = power;
+  printf ("UfsRoot: hb power=%x\n", power);
   if ((power & 0xff) != 0x11) {
     gRootDiagnostic.stage = "device wake";
+    printf ("UfsRoot: hb wake ssu\n");
     // START STOP UNIT, power condition ACTIVE, to the UFS Device well-known LU (as Linux resumes).
     uint8_t ssu[6] = { 0x1b, 0, 0, 0, 0x10, 0 };
     uint32_t scsi = 0;
     if (hostScsi (0xd0, ssu, 6, false, 0, 500000, &scsi) != kIOReturnSuccess) {
       gHost.ready = false;
       *why = "wake (START STOP UNIT)";
+      printf ("UfsRoot: hb wake failed scsi=%x ocs=%u\n", scsi, gRootDiagnostic.ocs);
       return false;
     }
+    printf ("UfsRoot: hb wake ok, sleep 50\n");
     IOSleep (50);
+    printf ("UfsRoot: hb wake sleep done\n");
   }
   gRootDiagnostic.stage = "LUN ready";
   for (unsigned attempt = 0; attempt < 20; attempt++) {
     uint8_t tur[6] = { 0, 0, 0, 0, 0, 0 };
     uint32_t scsi = 0;
-    if (hostScsi (0, tur, 6, false, 0, 200000, &scsi) == kIOReturnSuccess) {
+    const IOReturn rc = hostScsi (0, tur, 6, false, 0, 200000, &scsi);
+    printf ("UfsRoot: hb tur %u rc=%x scsi=%x ocs=%u\n", attempt, static_cast<unsigned> (rc), scsi, gRootDiagnostic.ocs);
+    if (rc == kIOReturnSuccess) {
       gHost.ready = true;
       hostEnableInterrupt ();
+      printf ("UfsRoot: hb LUN0 ready\n");
       return true;
     }
     if (gHost.poisoned) break;
@@ -3069,6 +3092,7 @@ bool NativeUfs::start (IOService *provider)
   if ((!probe && !rootMode) || !OSDynamicCast (IOPlatformExpertDevice, provider)) {
     return false;
   }
+  printf ("UfsRoot: start enter probe=%u rootMode=%u\n", probe, rootMode);
   unsigned diagnostic = 0;
   PE_parse_boot_argn ("native-ufs-diagnostics", &diagnostic, sizeof (diagnostic));
   gRootDiagnosticEnabled = diagnostic == 1;
@@ -3172,6 +3196,7 @@ bool NativeUfs::start (IOService *provider)
     return true;
   }
   if (rootMode && !probe) {
+    printf ("UfsRoot: calling startRoot\n");
     return startRoot (provider);
   }
   return false;
@@ -3182,11 +3207,13 @@ bool NativeUfs::startRoot (IOService *provider)
 {
   const char *why = "";
   native_ufs_root_step = 1;
+  printf ("UfsRoot: startRoot enter, hostBringUp\n");
   if (!hostBringUp (&why)) {
     rootDiagnosticFailure (why);
     IOLog ("NativeUfs: root bring-up failed: %s\n", why);
     return false;
   }
+  printf ("UfsRoot: hostBringUp ok\n");
   native_ufs_root_step = 2;
   RootLayout *layout = static_cast<RootLayout *> (IOMalloc (sizeof (RootLayout)));
   if (!layout || !findRootLayout (layout, &why)) {
@@ -3195,6 +3222,10 @@ bool NativeUfs::startRoot (IOService *provider)
     if (layout) IOFree (layout, sizeof (RootLayout));
     return false;
   }
+  printf ("UfsRoot: layout status=%u windows=%u magic=%08x %08x ext4=%04x first=%llx last=%llx image=%llx\n",
+          layout->manifestStatus, layout->windows, layout->magic0, layout->magic1, layout->ext4Magic,
+          (unsigned long long) layout->userdataFirst, (unsigned long long) layout->userdataLast,
+          (unsigned long long) layout->imageBytes);
   native_ufs_root_step = 3;
   if (layout->manifestStatus != 0) {
     rootDiagnosticFailure ("root manifest rejected");
@@ -3227,11 +3258,13 @@ bool NativeUfs::startRoot (IOService *provider)
     IOFree (layout, sizeof (RootLayout));
     return false;
   }
+  printf ("UfsRoot: plan ok w0=%s w1=%s, IOService::start\n", names[0] ? names[0] : "-", names[1] ? names[1] : "-");
   if (!IOService::start (provider)) {
     rootDiagnosticFailure ("root IOService start failed");
     IOFree (layout, sizeof (RootLayout));
     return false;
   }
+  printf ("UfsRoot: IOService::start ok, prepare windows\n");
   // Prepare all windows or publish none. Diagnostics never decide policy.
   gPending = 0;
   gPendingProvider = this;
@@ -3290,6 +3323,7 @@ bool NativeUfs::startRoot (IOService *provider)
     void discard (unsigned index) { discardPendingWindow (index); }
   } operations = { this, layout };
   UfsRootPublicationResult result = ufsPrepareRootWindows (operations, layout->windows);
+  printf ("UfsRoot: prepare result phase=%u index=%u\n", static_cast<unsigned> (result.phase), result.index);
   IOFree (layout, sizeof (RootLayout));
   if (result.phase != UfsRootPhase::Complete) {
     gPending = 0;
