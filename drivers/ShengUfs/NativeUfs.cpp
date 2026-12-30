@@ -3039,21 +3039,33 @@ static void publishThread (void *, wait_result_t)
     }
     if (di) di->release ();
     if (dm) dm->release ();
-    unsigned busyN = 0, svcN = 0, matN = 0;
+    for (unsigned wi = 0; wi < 4; ++wi) {
+      NativeUfsBlock *w = gPendingDevice[wi];
+      if (!w) continue;
+      OSString *dt = OSDynamicCast (OSString, w->getProperty ("device-type"));
+      IOLog ("UfsPub: win%u %s device-type=%s busy=%u state=%x\n", wi, w->getMetaClass ()->getClassName (),
+             dt ? dt->getCStringNoCopy () : "-", w->getBusyState (), (unsigned)w->getState ());
+    }
+    unsigned busyN = 0, svcN = 0, matN = 0, winN = 0, drvN = 0, mediaN = 0, apfsN = 0;
     IORegistryIterator *ri = IORegistryIterator::iterateOver (gIOServicePlane, kIORegistryIterateRecursively);
     if (ri) {
       while (IOService *sv = OSDynamicCast (IOService, ri->getNextObject ())) {
         svcN++;
         if (sv->getState () & kIOServiceMatchedState) matN++;
+        const char *cn = sv->getMetaClass ()->getClassName ();
+        if (!strcmp (cn, "NativeUfsBlock")) winN++;
+        else if (!strcmp (cn, "IOBlockStorageDriver")) drvN++;
+        else if (!strcmp (cn, "IOMedia")) mediaN++;
+        else if (!strncmp (cn, "AppleAPFS", 9)) apfsN++;
         if (sv->getBusyState () && busyN < 8) {
           busyN++;
-          IOLog ("UfsPub: busy %s %s busy=%u state=%x\n", sv->getMetaClass ()->getClassName (),
+          IOLog ("UfsPub: busy %s %s busy=%u state=%x\n", cn,
                  sv->getName () ? sv->getName () : "-", sv->getBusyState (), (unsigned)sv->getState ());
         }
       }
       ri->release ();
     }
-    IOLog ("UfsPub: listed media=%u services=%u matched=%u\n", dn, svcN, matN);
+    IOLog ("UfsPub: listed media=%u services=%u matched=%u win=%u drv=%u iomedia=%u apfs=%u\n", dn, svcN, matN, winN, drvN, mediaN, apfsN);
   }
   gPendingProvider->release ();  // Balanced with successful thread dispatch.
 }
