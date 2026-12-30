@@ -13,13 +13,14 @@ on:
   workflow_dispatch:
     inputs:
       steps:
-        description: "Build scope: full (kernel + package + firmware + payload + boot.img) or kernel"
+        description: "Build scope: full (kernel + package + firmware + payload + boot.img), kernel, or userdata (SHNGROOT root image for fastboot flash userdata)"
         required: true
         default: full
         type: choice
         options:
           - full
           - kernel
+          - userdata
       reuse_policies:
         description: "Reuse the signed root policy headers shipped in scripts/policies/macos-27.3-26C5035r"
         type: boolean
@@ -220,6 +221,43 @@ jobs:
           fi
           ./unixnu build kernel -D device --os macos-27
 
+      - name: Build userdata root image (SHNGROOT: OS + SystemOS + App windows from the IPSW)
+        id: userdata
+        if: ${{ inputs.steps == 'userdata' }}
+        env:
+          UNIXNU_DROP_AEA: "1"
+        run: |
+          ./unixnu build userdata --dry-run -D device --os macos-27
+          ./unixnu build userdata -D device --os macos-27
+          IMG=$(ls out/liuqin/*/*/userdata/userdata-root.img)
+          DIR=$(dirname "$IMG")
+          ls -la "$DIR"
+          head -c 1500 "$DIR/userdata-root.json"; echo
+          split -b 1900m "$IMG" "$DIR/chunk-"
+          cd "$DIR" && shasum -a 256 userdata-root.img chunk-* > SHA256SUMS.txt && cat SHA256SUMS.txt
+
+      - name: Upload userdata root image (part aa)
+        if: always() && steps.userdata.outcome == 'success'
+        uses: actions/upload-artifact@v4
+        with:
+          name: liuqin-userdata-aa
+          path: |
+            out/liuqin/*/*/userdata/chunk-a[a-d]
+            out/liuqin/*/*/userdata/SHA256SUMS.txt
+            out/liuqin/*/*/userdata/userdata-root.json
+          if-no-files-found: error
+          retention-days: 3
+
+      - name: Upload userdata root image (part ab)
+        if: always() && steps.userdata.outcome == 'success'
+        uses: actions/upload-artifact@v4
+        with:
+          name: liuqin-userdata-ab
+          path: |
+            out/liuqin/*/*/userdata/chunk-a[e-z]
+          if-no-files-found: warn
+          retention-days: 3
+
       - name: Prelink mapping summary
         if: always() && steps.status.outcome == 'success'
         run: |
@@ -287,6 +325,7 @@ jobs:
             echo "| prepare installation | ${{ steps.prepare.outcome }} |"
             echo "| release (kernel, package, firmware, payload, boot.img) | ${{ steps.release.outcome }} |"
             echo "| kernel only | ${{ steps.kernel.outcome }} |"
+            echo "| userdata root image | ${{ steps.userdata.outcome }} |"
             echo
             xcodebuild -version > "$RUNNER_TEMP/xcode-version.txt"
             head -n 1 "$RUNNER_TEMP/xcode-version.txt"
