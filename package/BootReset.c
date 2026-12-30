@@ -276,7 +276,7 @@ void lq_console_write(const char *s, int n) {
   }
   lq_ping_tick("line");
 }
-void lq_stage_hook(void) { lq_ping_tick("stage"); }
+void lq_stage_hook(void) { printf("LQ stage: %s\n", lq_boot_stage); lq_ping_tick("stage"); }
 // Called from the idle loop (patched into processor_idle()) whenever the CPU has nothing to do. It needs no thread of
 // its own and no timer: 10 s of raw counter after the previous ping it pings, and every 10 s it prints the state of the
 // architectural timer, so the tail of the screen shows whether timer interrupts reach the kernel at all. (A poller
