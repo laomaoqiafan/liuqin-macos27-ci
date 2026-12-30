@@ -442,7 +442,7 @@ diff --git a/iokit/bsddev/IOKitBSDInit.cpp b/iokit/bsddev/IOKitBSDInit.cpp
 +				if (ri) {
 +					while (IOService *sv = OSDynamicCast(IOService, ri->getNextObject())) {
 +						const char *cn = sv->getMetaClass()->getClassName();
-+						if (strstr(cn, "Media")) total++;
++						if (!strcmp(cn, "IOMedia")) total++;
 +						else if (!strncmp(cn, "AppleAPFS", 9)) { if (apfs < 4) IOLog("  apfs: %s name=%s busy=%u\n", cn, sv->getName(), sv->getBusyState()); apfs++; }
 +					}
 +					ri->release();
