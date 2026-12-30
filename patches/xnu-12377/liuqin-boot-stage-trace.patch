@@ -378,6 +378,40 @@ diff --git a/bsd/vfs/vfs_subr.c b/bsd/vfs/vfs_subr.c
  		if (!error) {
  			if (bdevvp_rootvp != rootvp) {
  				/*
+diff --git a/iokit/bsddev/IOKitBSDInit.cpp b/iokit/bsddev/IOKitBSDInit.cpp
+--- a/iokit/bsddev/IOKitBSDInit.cpp
++++ b/iokit/bsddev/IOKitBSDInit.cpp
+@@ -771,10 +771,11 @@
+ 	assert(matching);
+ 	matching->setObject(gIOResourceMatchedKey, gIOBSDKey);
+ 
+-	if ((service = IOService::waitForMatchingService(matching, 30ULL * kSecondScale))) {
++	/* liuqin: the 30 s deadline wait never expires here (no timer wakeups); check existing matches only. */
++	service = IOService::copyMatchingService(matching);
++	IOLog("IOFindBSDRoot: IOBSD resource %s\n", service ? "matched" : "absent");
++	if (service) {
+ 		OSSafeReleaseNULL(service);
+-	} else {
+-		IOLog("!BSD\n");
+ 	}
+ 	matching->release();
+ 	matching = NULL;
+@@ -804,6 +805,7 @@
+ 				unserializedContainer = OSUnserializeXML((char *)data->getBytesNoCopy());
+ 				matching = OSDynamicCast(OSDictionary, unserializedContainer);
+ 				if (matching) {
++					IOLog("IOFindBSDRoot: using /chosen/root-matching\n");
+ 					continue;
+ 				}
+ 			}
+@@ -968,6 +970,7 @@
+ 	}
+ 
+ 	PE_parse_boot_argn("wdt", &wdt, sizeof(wdt));
++	IOLog("IOFindBSDRoot: waiting for root media\n");
+ 	do {
+ 		t.tv_sec = ROOTDEVICETIMEOUT;
+ 		t.tv_nsec = 0;
 diff --git a/osfmk/console/serial_console.c b/osfmk/console/serial_console.c
 --- a/osfmk/console/serial_console.c
 +++ b/osfmk/console/serial_console.c
