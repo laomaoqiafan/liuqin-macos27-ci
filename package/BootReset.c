@@ -12,6 +12,7 @@
 #include <kern/misc_protos.h>
 #include <kern/sched_prim.h>
 #include <pexpert/pexpert.h>
+#include <sys/msgbuf.h>
 #include "BootResetCore.h"
 #include "BootPower.h"
 
@@ -227,10 +228,38 @@ static volatile uint32_t wdt_sleep_ok;      // set once a timed IOSleep() really
 volatile const char * volatile lq_boot_stage = "kernel entry";
 extern volatile uint64_t armcpu_timer_interrupts, armcpu_ipi_interrupts;   // ArmCpu.cpp: interrupts it dispatched
 
+// Persistent log. Android's ramoops console zone is 0xa7000000 + 2 MiB on this board (console-size in the stock device
+// tree, no dump zone). A valid persistent_ram_buffer header there makes the next Android boot publish the zone as
+// /sys/fs/pstore/console-ramoops-0, so the whole kernel message buffer survives the reboot that follows a hang and
+// can be read over adb instead of from photographs of the screen.
+enum {LqRamoopsPa = 0xa7000000, LqRamoopsBytes = 0x200000, LqRamoopsHeader = 128};
+static volatile uint8_t *lq_ramoops;
+static void lq_log_flush(void) {
+  extern struct msgbuf *msgbufp;
+  if (!lq_ramoops) lq_ramoops = (volatile uint8_t *)ml_io_map(LqRamoopsPa, LqRamoopsBytes);
+  if (!lq_ramoops || !msgbufp || !msgbufp->msg_bufc) return;
+  const uint32_t size = (uint32_t)msgbufp->msg_size;
+  if (!size || size > LqRamoopsBytes - LqRamoopsHeader) return;
+  volatile uint32_t *header = (volatile uint32_t *)lq_ramoops;
+  header[0] = 0;   // not a persistent_ram_buffer while it is rewritten
+  const uint64_t aux[4] = {0x313030474f4c514cULL, size, (uint64_t)msgbufp->msg_bufx, (uint64_t)msgbufp->msg_bufr};   // "LQLOG001"
+  const uint8_t *a = (const uint8_t *)aux;
+  for (unsigned i = 0; i < sizeof aux; i++) lq_ramoops[16 + i] = a[i];   // byte stores: the mapping is device memory
+  const char *ring = msgbufp->msg_bufc;
+  for (uint32_t i = 0; i < size; i++) lq_ramoops[LqRamoopsHeader + i] = (uint8_t)ring[i];
+  __asm__ volatile("dsb sy");
+  header[1] = 0;
+  header[2] = LqRamoopsHeader + size;
+  __asm__ volatile("dsb sy");
+  header[0] = 0x43474244u;   // PERSISTENT_RAM_SIG, "DBGC"
+  __asm__ volatile("dsb sy");
+}
+
 static inline uint64_t wdt_hz(void) {uint64_t f = 0; __asm__ volatile("mrs %0, cntfrq_el0" : "=r"(f)); return f ? f : 19200000;}
 static inline uint64_t wdt_cnt(void) {uint64_t v; __asm__ volatile("mrs %0, cntvct_el0" : "=r"(v)); return v;}
 static void wdt_ping(const char *how, uint64_t ms) {
   smc2(GunyahWdtPing, 0, 0, NULL);
+  lq_log_flush();
   boot_reset_wdt_stats[3] = boot_reset_wdt_stats[3] + 1;
   printf("wdt ping %u %s %llums timer=%llu ipi=%llu stage=%s\n", (unsigned)boot_reset_wdt_stats[3], how, (unsigned long long)ms,
          (unsigned long long)armcpu_timer_interrupts, (unsigned long long)armcpu_ipi_interrupts, lq_boot_stage);
