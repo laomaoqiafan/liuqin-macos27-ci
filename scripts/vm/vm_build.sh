@@ -172,7 +172,13 @@ cd "$WORK/core"
 log "unixnu defconfig"
 ./unixnu defconfig liuqin_macos_defconfig -D device --os macos-27 || { log "defconfig failed"; exit 1; }
 log "unixnu fetch"
-./unixnu fetch -D device --os macos-27 || { log "fetch failed"; exit 1; }
+FETCH_OK=0
+for i in 1 2 3 4 5 6 7 8; do
+  if ./unixnu fetch -D device --os macos-27; then FETCH_OK=1; break; fi
+  log "fetch attempt $i failed; retry in 5s"
+  sleep 5
+done
+[ "$FETCH_OK" = 1 ] || { log "fetch failed"; exit 1; }
 ./unixnu status -D device --os macos-27 | tail -30 || true
 
 # ---- 7. prepare macOS installation (Data seed + root policies)
