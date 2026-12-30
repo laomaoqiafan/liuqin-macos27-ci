@@ -22,3 +22,4 @@ arm64-memorystatus-idle-warn.patch
 arm64-ui-critical-tg-ageout.patch
 liuqin-platform-sleep-hook.patch
 liuqin-media-audio-session.patch
+liuqin-boot-stage-trace.patch
