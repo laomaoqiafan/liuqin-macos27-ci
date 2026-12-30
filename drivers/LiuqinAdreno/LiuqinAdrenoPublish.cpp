@@ -33,6 +33,9 @@ extern "C" kern_return_t iokit_physical_descriptor_close_notify(IOMemoryDescript
 extern "C" void native_adreno_gpu_interrupt(uint32_t status) { (void)status; }
 extern "C" int armcpu_sleep_register(const void *board) { (void)board; return KERN_NOT_SUPPORTED; }
 extern "C" void native_exit_trace(int pid, const char *name, int status) { (void)pid; (void)name; (void)status; }
+/* ShengEthernet.cpp declares this AWDL radio hook weak_import, whose arm64e auth stub must resolve at link time; AWDL is
+ * not started by the board (WifiAwdl.cpp is not part of this package), so the hook is a no-op. */
+extern "C" void sheng_wifi_awdl_radio_power(int on) { (void)on; }
 extern "C" { volatile uint32_t native_gpu_dcvs[15]; }
 
 namespace {
