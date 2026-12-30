@@ -129,7 +129,9 @@ volume = "LIUQINESP"
 # The macOS kernel collection (with symbols), the packed Data seed and the Metal addon share this
 # FAT volume. This core packs the payload into boot.img raw, so keep it below the ~192 MiB limit
 # of Xiaomi fastboot: size_mib + the gzip(BootShim + UEFI FD) + dtb must stay under 192 MiB.
-size_mib = 180
+# The macOS 27.3 payload files take 175 MiB (payload.py requires content <= 95% of the volume), so
+# 188 MiB leaves room for them while keeping the boot image under the 192 MiB boot partition.
+size_mib = 188
 timeout = 1
 root_policies = "{tree}/build/sheng-source-storage/root-policies.bin"
 loader = "firmware"
