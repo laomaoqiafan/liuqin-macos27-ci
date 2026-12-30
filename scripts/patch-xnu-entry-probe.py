@@ -49,6 +49,20 @@ CAVE_SIZE = 0x60
 CAVES = {1: 0xFFFFFFF00B9D0500, 2: 0xFFFFFFF00B9D0560, 3: 0xFFFFFFF00B9D05C0, 4: 0xFFFFFFF00B9D0620}
 TIMEBASE = 19200000
 
+# WDT_DISABLE=1: stop the Gunyah hypervisor watchdog the firmware hands over armed
+# (SMCCC vendor hypervisor call 0x86000005, control 2 = disable) before the
+# entry probe paints. x0 (the boot arguments pointer) is preserved; x1..x6 are
+# already clobbered by the probe paint.
+WDT_DISABLE = """  mov x9, x0
+  movz w0, #0x0005
+  movk w0, #0x8600, lsl #16
+  mov x1, #2
+  mov x2, xzr
+  mov x3, xzr
+  smc #0
+  mov x0, x9
+"""
+
 PAINT = """
   ldr x1, [{args}, #0x28]
   ldr x2, [{args}, #0x38]
@@ -69,7 +83,7 @@ PAINT = """
 """
 
 SOURCES = {
-    1: ".text\n.global _start\n_start:\n" + PAINT.format(args='x0', band=1, lo='0x00FF', hi='0xFF00') + "  b target\n",
+    1: ".text\n.global _start\n_start:\n" + (WDT_DISABLE if os.environ.get('WDT_DISABLE') == '1' else '') + PAINT.format(args='x0', band=1, lo='0x00FF', hi='0xFF00') + "  b target\n",
     2: ".text\n.global _start\n_start:\n" + PAINT.format(args='x20', band=2, lo='0x00FF', hi='0xFFFF')
        + "  msr SCTLR_EL1, x0\n  b target\n",
     3: """.text
