@@ -133,23 +133,23 @@ diff --git a/bsd/kern/bsd_init.c b/bsd/kern/bsd_init.c
  #if DEVELOPMENT || DEBUG
  	extern void boot_log_checkpoint(const char *) __attribute__((weak_import));
  	if (&boot_log_checkpoint) boot_log_checkpoint("bsd-apfs-load");
-diff --git a/osfmk/kern/printf.c b/osfmk/kern/printf.c
---- a/osfmk/kern/printf.c
-+++ b/osfmk/kern/printf.c
-@@ -858,6 +858,13 @@
- conslog_putc(char c)
+diff --git a/osfmk/console/serial_console.c b/osfmk/console/serial_console.c
+--- a/osfmk/console/serial_console.c
++++ b/osfmk/console/serial_console.c
+@@ -532,6 +532,13 @@
+ void
+ console_write(char *str, int size)
  {
- 	console_write_char(c);
-+	if (c == '\n') {
-+		/* liuqin: mirror the message buffer into ramoops as lines complete (package/BootReset.c lq_log_flush). */
-+		extern void lq_log_flush(void) __attribute__((weak_import));
-+		if (&lq_log_flush) {
-+			lq_log_flush();
++	{
++		/* liuqin: mirror console lines into the ramoops persistent buffer (package/BootReset.c lq_console_write). */
++		extern void lq_console_write(const char *s, int n) __attribute__((weak_import));
++		if (&lq_console_write) {
++			lq_console_write(str, size);
 +		}
 +	}
- 
- #ifdef MACH_BSD
- 	if (!kernel_debugger_entry_count) {
+ 	if (disableConsoleOutput) {
+ 		return;
+ 	}
 diff --git a/iokit/Kernel/IOStartIOKit.cpp b/iokit/Kernel/IOStartIOKit.cpp
 --- a/iokit/Kernel/IOStartIOKit.cpp
 +++ b/iokit/Kernel/IOStartIOKit.cpp
