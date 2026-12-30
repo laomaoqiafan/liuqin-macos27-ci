@@ -3020,6 +3020,41 @@ static void publishThread (void *, wait_result_t)
     // dereference it here. The media-failure object is deliberately retained.
     rootDiagnosticFailure (reason);
   }
+  {
+    // liuqin diag: post-publish snapshot of IOMedia / APFS / busy services (after all root windows).
+    OSDictionary *dm = IOService::serviceMatching ("IOMedia");
+    OSIterator *di = dm ? IOService::getMatchingServices (dm) : nullptr;
+    unsigned dn = 0;
+    while (di) {
+      IOService *mm = OSDynamicCast (IOService, di->getNextObject ());
+      if (!mm) break;
+      OSString *bsd = OSDynamicCast (OSString, mm->getProperty (kIOBSDNameKey));
+      OSString *ct = OSDynamicCast (OSString, mm->getProperty ("Content"));
+      OSString *uu = OSDynamicCast (OSString, mm->getProperty ("UUID"));
+      IOLog ("UfsPub: media %s bsd=%s content=%s uuid=%s\n", mm->getMetaClass ()->getClassName (),
+             bsd ? bsd->getCStringNoCopy () : "-", ct ? ct->getCStringNoCopy () : "-",
+             uu ? uu->getCStringNoCopy () : "-");
+      dn++;
+      if (dn >= 8) break;
+    }
+    if (di) di->release ();
+    if (dm) dm->release ();
+    unsigned busyN = 0, svcN = 0, matN = 0;
+    IORegistryIterator *ri = IORegistryIterator::iterateOver (gIOServicePlane, kIORegistryIterateRecursively);
+    if (ri) {
+      while (IOService *sv = OSDynamicCast (IOService, ri->getNextObject ())) {
+        svcN++;
+        if (sv->getState () & kIOServiceMatchedState) matN++;
+        if (sv->getBusyState () && busyN < 8) {
+          busyN++;
+          IOLog ("UfsPub: busy %s %s busy=%u state=%x\n", sv->getMetaClass ()->getClassName (),
+                 sv->getName () ? sv->getName () : "-", sv->getBusyState (), (unsigned)sv->getState ());
+        }
+      }
+      ri->release ();
+    }
+    IOLog ("UfsPub: listed media=%u services=%u matched=%u\n", dn, svcN, matN);
+  }
   gPendingProvider->release ();  // Balanced with successful thread dispatch.
 }
 
