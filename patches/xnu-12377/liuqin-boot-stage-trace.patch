@@ -282,6 +282,32 @@ diff --git a/bsd/kern/bsd_init.c b/bsd/kern/bsd_init.c
  	}
  
  	IOSecureBSDRoot(rootdevice);
+@@ -1324,6 +1366,7 @@
+ {
+ 	kprintf("bsd_autoconf: calling kminit\n");
+ 	kminit();
++	lq_stage("kminit done");
+ 
+ 	/*
+ 	 * Early startup for bsd pseudodevices.
+@@ -1335,14 +1378,17 @@
+ 			(*pi->ps_func)(pi->ps_count);
+ 		}
+ 	}
++	lq_stage("pseudo inits done");
+ 
+ 	kern_return_t result = IOKitBSDInit();
++	lq_stage("IOKitBSDInit done");
+ #if (DEVELOPMENT || DEBUG) && defined(XNU_NATIVE_LEGACY_DISPLAY) && XNU_NATIVE_LEGACY_DISPLAY
+ 	/* The original IOSurface personality requires the genuine IOBSD resource.
+ 	 * The default-off framebuffer instrument may start only after publication.
+ 	 */
+ 	extern void native_legacy_display_late_probe(void);
+ 	native_legacy_display_late_probe();
++	lq_stage("legacy display late probe done");
+ #endif
+ 	return result;
+ }
 diff --git a/osfmk/console/serial_console.c b/osfmk/console/serial_console.c
 --- a/osfmk/console/serial_console.c
 +++ b/osfmk/console/serial_console.c
