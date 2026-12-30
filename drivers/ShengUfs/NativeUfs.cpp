@@ -2980,7 +2980,34 @@ static void publishThread (void *, wait_result_t)
           bool started = attached && forcedDriver->start (device);
           IOLog ("UfsPub: forced IOBlockStorageDriver %p for %s init=%d attach=%d start=%d\n",
                  forcedDriver, device->windowLabel (), (int) initialized, (int) attached, (int) started);
-          if (!attached) forcedDriver->release ();
+          if (started) {
+            IOService *media = nullptr;
+            IORegistryIterator *mi = IORegistryIterator::iterateOver (forcedDriver, gIOServicePlane, kIORegistryIterateRecursively);
+            if (mi) {
+              while (IOService *child = OSDynamicCast (IOService, mi->getNextObject ())) {
+                if (!strcmp (child->getMetaClass ()->getClassName (), "IOMedia")) { media = child; break; }
+              }
+              mi->release ();
+            }
+            IOLog ("UfsPub: window %s media=%p\n", device->windowLabel (), media);
+            if (media) {
+              OSObject *schemeObject = OSMetaClass::allocClassWithName ("AppleAPFSContainerScheme");
+              IOService *scheme = OSDynamicCast (IOService, schemeObject);
+              if (scheme) {
+                bool sAttached = scheme->attach (media);
+                SInt32 score = 0;
+                IOService *probed = sAttached ? scheme->probe (media, &score) : nullptr;
+                bool sStarted = (probed == scheme) && scheme->start (media);
+                IOLog ("UfsPub: forced APFS container scheme %p on %s probe=%d score=%d attach=%d start=%d\n",
+                       scheme, device->windowLabel (), (int)(probed == scheme), (int) score, (int) sAttached, (int) sStarted);
+                if (!sAttached) scheme->release ();
+              } else {
+                IOLog ("UfsPub: AppleAPFSContainerScheme class unavailable\n");
+              }
+            }
+          } else if (!attached) {
+            forcedDriver->release ();
+          }
         } else {
           IOLog ("UfsPub: IOBlockStorageDriver class unavailable\n");
         }
@@ -3080,6 +3107,15 @@ static void publishThread (void *, wait_result_t)
       ri->release ();
     }
     IOLog ("UfsPub: listed media=%u services=%u matched=%u win=%u drv=%u iomedia=%u apfs=%u\n", dn, svcN, matN, winN, drvN, mediaN, apfsN);
+    {
+      extern "C" int boot_kthread_report_nth (const char *prefix, unsigned nth, char *name, unsigned name_size, char *out, unsigned size);
+      char tname[64], twhere[300];
+      for (unsigned tn = 0; tn < 4; ++tn) {
+        if (boot_kthread_report_nth ("IOConfigThread", tn, tname, sizeof tname, twhere, sizeof twhere)) break;
+        IOLog ("UfsPub: cfgthread %u %s: %s\n", tn, tname, twhere);
+      }
+      IOLog ("UfsPub: cfgthread report done\n");
+    }
   }
   IOService::startDeferredMatches ();
   {
