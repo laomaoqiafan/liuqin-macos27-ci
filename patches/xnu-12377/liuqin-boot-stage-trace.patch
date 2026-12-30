@@ -404,14 +404,59 @@ diff --git a/iokit/bsddev/IOKitBSDInit.cpp b/iokit/bsddev/IOKitBSDInit.cpp
  					continue;
  				}
  			}
-@@ -968,6 +970,7 @@
+@@ -968,11 +970,51 @@
  	}
  
  	PE_parse_boot_argn("wdt", &wdt, sizeof(wdt));
 +	IOLog("IOFindBSDRoot: waiting for root media\n");
++	unsigned lqRounds = 0;
  	do {
  		t.tv_sec = ROOTDEVICETIMEOUT;
  		t.tv_nsec = 0;
+ 		matching->retain();
+-		service = IOService::waitForService( matching, &t );
++		service = IOService::copyMatchingService(matching);
++		if (!service) {
++			if ((lqRounds++ % 3) == 0) {
++				OSDictionary *mm = IOService::serviceMatching("IOMedia");
++				OSIterator *ii = NULL;
++				if (mm) ii = IOService::getMatchingServices(mm);
++				unsigned n = 0, total = 0, apfs = 0;
++				IOLog("IOFindBSDRoot: round %u matched media:\n", lqRounds);
++				while (ii && n < 8) {
++					IOService *m = OSDynamicCast(IOService, ii->getNextObject());
++					if (!m) break;
++					OSString *bsd = OSDynamicCast(OSString, m->getProperty(kIOBSDNameKey));
++					OSString *c = OSDynamicCast(OSString, m->getProperty("Content"));
++					OSString *hint = OSDynamicCast(OSString, m->getProperty("Content Hint"));
++					OSString *u = OSDynamicCast(OSString, m->getProperty("UUID"));
++					IOLog("  m%u %s bsd=%s content=%s hint=%s uuid=%s\n", n, m->getMetaClass()->getClassName(),
++					      bsd ? bsd->getCStringNoCopy() : "-", c ? c->getCStringNoCopy() : "-",
++					      hint ? hint->getCStringNoCopy() : "-", u ? u->getCStringNoCopy() : "-");
++					n++;
++				}
++				if (ii) ii->release();
++				OSSafeReleaseNULL(mm);
++				IORegistryIterator *ri = IORegistryIterator::iterateOver(gIOServicePlane, kIORegistryIterateRecursively);
++				if (ri) {
++					while (IOService *sv = OSDynamicCast(IOService, ri->getNextObject())) {
++						const char *cn = sv->getMetaClass()->getClassName();
++						if (!strcmp(cn, "IOMedia")) total++;
++						else if (!strncmp(cn, "AppleAPFS", 9)) { if (apfs < 4) IOLog("  apfs: %s name=%s busy=%u\n", cn, sv->getName(), sv->getBusyState()); apfs++; }
++					}
++					ri->release();
++				}
++				IOLog("IOFindBSDRoot: registry IOMedia=%u apfs=%u\n", total, apfs);
++			}
++			{
++				uint64_t v; __asm__ volatile("mrs %0, cntpct_el0" : "=r"(v));
++				uint64_t end = v + 24000000ULL;
++				do { __asm__ volatile("mrs %0, cntpct_el0" : "=r"(v)); } while (v < end);
++			}
++		}
+ 		if ((-1 != wdt) && (!service || (mountAttempts == 10))) {
+ #if !XNU_TARGET_OS_OSX || !defined(__arm64__)
+ 			PE_display_icon( 0, "noroot");
 diff --git a/osfmk/console/serial_console.c b/osfmk/console/serial_console.c
 --- a/osfmk/console/serial_console.c
 +++ b/osfmk/console/serial_console.c
