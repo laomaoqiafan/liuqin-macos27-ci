@@ -128,6 +128,53 @@ STATIC EFI_BLOCK_IO_PROTOCOL  mBlockIo = {
   RamBlockFlush
 };
 
+//
+// Android boot image v4 hands over an initrd range that starts with vendor_boot's
+// vendor_ramdisk (a gzip/LZ4 CPIO archive, not sector aligned) followed by boot.img's
+// ramdisk (this board's FAT32 payload). Locate the payload boot sector inside the range.
+//
+#define PAYLOAD_SCAN_LIMIT  (256ULL * 1024 * 1024)
+
+STATIC
+BOOLEAN
+IsFatBootSector (
+  IN CONST UINT8  *Sector
+  )
+{
+  if ((Sector[510] != 0x55) || (Sector[511] != 0xAA)) {
+    return FALSE;
+  }
+  if ((Sector[0] != 0xEB) && (Sector[0] != 0xE9)) {
+    return FALSE;
+  }
+  return (CompareMem ((VOID *)(Sector + 82), "FAT32   ", 8) == 0);
+}
+
+STATIC
+UINT64
+FindPayloadInInitrd (
+  IN CONST UINT8  *Base,
+  IN UINT64        Size
+  )
+{
+  UINT64  Limit;
+  UINT64  Index;
+
+  if ((Size >= RAM_BLOCK_SIZE) && IsFatBootSector (Base)) {
+    return 0;
+  }
+  Limit = (Size < PAYLOAD_SCAN_LIMIT) ? Size : PAYLOAD_SCAN_LIMIT;
+  for (Index = 0; (Index + 8) <= Limit; ++Index) {
+    if ((Base[Index] == 'F') &&
+        (CompareMem ((VOID *)(Base + Index), "FAT32   ", 8) == 0) &&
+        (Index >= 82) && ((Index - 82 + RAM_BLOCK_SIZE) <= Size) &&
+        IsFatBootSector (Base + Index - 82)) {
+      return Index - 82;
+    }
+  }
+  return MAX_UINT64;
+}
+
 STATIC
 VOID
 PublishInitrd (
@@ -142,6 +189,7 @@ PublishInitrd (
   INT32       EndLength;
   UINT64      Start;
   UINT64      End;
+  UINT64      PayloadOffset;
   EFI_HANDLE  Handle;
 
   Chosen = FdtPathOffset (Fdt, "/chosen");
@@ -164,6 +212,16 @@ PublishInitrd (
   if (End <= Start) {
     DEBUG ((DEBUG_ERROR, "UNIXNURAMDISK: empty initrd 0x%lx-0x%lx\n", Start, End));
     return;
+  }
+
+  PayloadOffset = FindPayloadInInitrd ((CONST UINT8 *)(UINTN)Start, End - Start);
+  if (PayloadOffset == MAX_UINT64) {
+    DEBUG ((DEBUG_ERROR, "UNIXNURAMDISK: no FAT32 payload in 0x%lx bytes (initrd 0x%lx)\n",
+            End - Start, Start));
+  } else if (PayloadOffset != 0) {
+    DEBUG ((DEBUG_ERROR, "UNIXNURAMDISK: payload found at +0x%lx (initrd 0x%lx)\n",
+            PayloadOffset, Start));
+    Start += PayloadOffset;
   }
 
   //
