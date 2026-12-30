@@ -1,0 +1,150 @@
+diff --git a/osfmk/kern/startup.c b/osfmk/kern/startup.c
+--- a/osfmk/kern/startup.c
++++ b/osfmk/kern/startup.c
+@@ -1,4 +1,13 @@
+ #include <kern/boot_progress.h>
++
++/* liuqin: newest bootstrap stage, printed with every watchdog ping (package/BootReset.c lq_boot_stage). */
++static void lq_stage(const char *s)
++{
++	extern volatile const char * volatile lq_boot_stage __attribute__((weak_import));
++	if (&lq_boot_stage) {
++		lq_boot_stage = s;
++	}
++}
+ /*
+  * Copyright (c) 2000-2020 Apple Inc. All rights reserved.
+  *
+@@ -865,6 +874,7 @@
+ 	csm_initialize_provisioning_profiles();
+ #endif
+ 
++	lq_stage("trust cache init");
+ 	kernel_bootstrap_log("trust_cache_init");
+ 
+ 	/* Initialize the runtime for the trust cache interface */
+@@ -873,7 +883,9 @@
+ 	/* Load the static and engineering trust caches */
+ 	load_static_trust_cache();
+ 
++	lq_stage("startup lockdown stage");
+ 	kernel_startup_initialize_upto(STARTUP_SUB_LOCKDOWN);
++	lq_stage("startup lockdown stage done");
+ 
+ 	/*
+ 	 * Get rid of segments used to bootstrap kext loading. This removes
+@@ -882,7 +894,9 @@
+ 	 * the static KVA mappings used for the jettisoned bootstrap segments.
+ 	 */
+ 	kernel_bootstrap_log("OSKextRemoveKextBootstrap");
++	lq_stage("kext bootstrap removal");
+ 	OSKextRemoveKextBootstrap();
++	lq_stage("kext bootstrap removed");
+ 
+ #if SOCKETS
+ 	/*
+@@ -893,7 +907,9 @@
+ 
+ 	/* No changes to kernel text and rodata beyond this point. */
+ 	kernel_bootstrap_log("machine_lockdown");
++	lq_stage("machine lockdown");
+ 	machine_lockdown();
++	lq_stage("machine lockdown done");
+ 
+ #ifdef CONFIG_XNUPOST
+ 	kern_return_t result = kernel_list_tests();
+@@ -906,7 +922,9 @@
+ 
+ #ifdef  IOKIT
+ 	kernel_bootstrap_log("PE_lockdown_iokit");
++	lq_stage("IOKit matching start");
+ 	PE_lockdown_iokit();
++	lq_stage("IOKit matching started");
+ #endif
+ 	/*
+ 	 * max_cpus must be nailed down by the time PE_lockdown_iokit() finishes,
+@@ -923,6 +941,7 @@
+ 	 *	Start the user bootstrap.
+ 	 */
+ #ifdef  MACH_BSD
++	lq_stage("bsd_init");
+ 	bsd_init();
+ #endif
+ 
+diff --git a/bsd/kern/bsd_init.c b/bsd/kern/bsd_init.c
+--- a/bsd/kern/bsd_init.c
++++ b/bsd/kern/bsd_init.c
+@@ -567,10 +567,21 @@
+ }
+ #endif
+ 
++
++/* liuqin: newest bootstrap stage, printed with every watchdog ping (package/BootReset.c lq_boot_stage). */
++static void lq_stage(const char *s)
++{
++	extern volatile const char * volatile lq_boot_stage __attribute__((weak_import));
++	if (&lq_boot_stage) {
++		lq_boot_stage = s;
++	}
++}
++
+ void
+ bsd_init(void)
+ {
+ 	boot_progress_stage("bsd_init enter");
++	lq_stage("bsd_init enter");
+ 	struct uthread *ut;
+ 	vnode_t init_rootvnode = NULLVP;
+ 	struct proc_ro_data kernproc_ro_data = {
+@@ -789,15 +800,19 @@
+ 	 * Initialize the calendar.
+ 	 */
+ 	bsd_init_kprintf("calling IOKitInitializeTime\n");
++	lq_stage("IOKit init time, waits for IORTC");
+ 	IOKitInitializeTime();
++	lq_stage("IOKit init time done");
+ 
+ 	/* Initialize the file systems. */
+ 	bsd_init_kprintf("calling vfsinit\n");
+ 	vfsinit();
++	lq_stage("vfsinit done");
+ 	/* Optional source storage runtime registers after the IOKit bootstrap. */
+ 	extern void native_source_storage_start(void) __attribute__((weak_import));
+ 	if (&native_source_storage_start)
+ 		native_source_storage_start();
++	lq_stage("source storage start returned");
+ #if DEVELOPMENT || DEBUG
+ 	extern void boot_log_checkpoint(const char *) __attribute__((weak_import));
+ 	if (&boot_log_checkpoint) boot_log_checkpoint("bsd-apfs-load");
+diff --git a/iokit/Kernel/IOStartIOKit.cpp b/iokit/Kernel/IOStartIOKit.cpp
+--- a/iokit/Kernel/IOStartIOKit.cpp
++++ b/iokit/Kernel/IOStartIOKit.cpp
+@@ -69,9 +69,18 @@
+ #include <kern/clock.h>
+ #include <sys/time.h>
+ 
++static void lq_stage(const char *s)
++{
++	extern "C" volatile const char * volatile lq_boot_stage __attribute__((weak_import));
++	if (&lq_boot_stage) {
++		lq_boot_stage = s;
++	}
++}
++
+ void
+ IOKitInitializeTime( void )
+ {
++	lq_stage("IOKit init time, waits for IORTC");
+ 	mach_timespec_t         t;
+ 
+ 	t.tv_sec = 30;
+@@ -84,7 +93,9 @@
+ 		IOService::resourceMatching("IONVRAM"), &t );
+ #endif
+ 
++	lq_stage("IORTC wait done");
+ 	clock_initialize_calendar();
++	lq_stage("IOKit init time done");
+ }
+ 
+ void
