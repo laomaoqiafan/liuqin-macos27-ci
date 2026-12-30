@@ -147,6 +147,7 @@ def main():
 
         env = dict(os.environ)
         env['UNIXNU_UEFI'] = str(root / 'uefi')
+        env['UNIXNU_XNU_ARCH'] = 'arm64e'
         subprocess.run([sys.executable, str(root / 'scripts/patch-xnu-entry-probe.py'), str(kpath),
                         '--panic-screen', '--no-reset'], check=True, env=env, cwd=str(root))
         subprocess.run([sys.executable, str(root / 'scripts/seal-source-crypto-kernel.py'), str(kpath),
