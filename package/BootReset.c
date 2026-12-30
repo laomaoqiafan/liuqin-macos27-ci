@@ -231,29 +231,14 @@ extern volatile uint64_t armcpu_timer_interrupts, armcpu_ipi_interrupts;   // Ar
 // tree). The zone starts with a Linux persistent_ram_buffer header (sig "DBGC", start, size, then data[] at offset 12);
 // keeping a valid header there makes the next Android boot publish the zone as /sys/fs/pstore/console-ramoops-0, so the
 // console text survives the reboot that follows a hang and can be read over adb instead of from photographs of the screen.
-// The text is appended from the XNU console_write() hook (line at a time), so it keeps up even when neither a thread nor
-// the idle loop ever runs after the early boot. It stays off until boot_reset_arm has mapped the zone: before that the VM
-// system is not necessarily ready for ml_io_map.
+// The text is appended from the XNU console_write() hook (line at a time). It stays off until boot_reset_arm has mapped
+// the zone: before that the VM system is not necessarily ready for ml_io_map.
 enum {LqRamoopsPa = 0xa7000000, LqRamoopsBytes = 0x200000, LqRamoopsHeader = 12};
 static volatile uint8_t *lq_ramoops;
 static volatile uint32_t lq_log_on;
 static uint32_t lq_log_len;
-void lq_console_write(const char *s, int n) {
-  if (!lq_log_on || !s || n <= 0) return;
-  if (!lq_ramoops) lq_ramoops = (volatile uint8_t *)ml_io_map(LqRamoopsPa, LqRamoopsBytes);
-  if (!lq_ramoops) return;
-  const uint32_t limit = LqRamoopsBytes - LqRamoopsHeader;
-  if ((uint32_t)n > limit - lq_log_len) {lq_log_on = 0; return;}   // zone full: keep what is there
-  volatile uint32_t *header = (volatile uint32_t *)lq_ramoops;
-  for (int i = 0; i < n; i++) lq_ramoops[LqRamoopsHeader + lq_log_len + (uint32_t)i] = (uint8_t)s[i];   // byte stores: device memory
-  lq_log_len += (uint32_t)n;
-  __asm__ volatile("dsb sy");
-  header[1] = 0;             // start
-  header[2] = lq_log_len;    // size
-  __asm__ volatile("dsb sy");
-  header[0] = 0x43474244u;   // PERSISTENT_RAM_SIG, "DBGC"
-  __asm__ volatile("dsb sy");
-}
+static uint64_t lq_last_ping;
+static volatile int lq_pinging;
 
 static inline uint64_t wdt_hz(void) {uint64_t f = 0; __asm__ volatile("mrs %0, cntfrq_el0" : "=r"(f)); return f ? f : 19200000;}
 static inline uint64_t wdt_cnt(void) {uint64_t v; __asm__ volatile("mrs %0, cntvct_el0" : "=r"(v)); return v;}
@@ -263,6 +248,35 @@ static void wdt_ping(const char *how, uint64_t ms) {
   printf("wdt ping %u %s %llums timer=%llu ipi=%llu stage=%s\n", (unsigned)boot_reset_wdt_stats[3], how, (unsigned long long)ms,
          (unsigned long long)armcpu_timer_interrupts, (unsigned long long)armcpu_ipi_interrupts, lq_boot_stage);
 }
+// Feeds the watchdog from the boot thread's own progress: every console line (XNU console_write hook) and every
+// bootstrap stage marker (lq_stage_hook). Unlike the threads and the idle loop this needs neither the scheduler nor a
+// timer, so it works wherever the kernel prints or reaches a new stage. At most one ping per 8 s of raw counter.
+static void lq_ping_tick(const char *how) {
+  if (!lq_log_on || lq_pinging) return;
+  const uint64_t now = wdt_cnt(), hz = wdt_hz();
+  if (lq_last_ping && now - lq_last_ping < 8 * hz) return;
+  lq_last_ping = now;
+  lq_pinging = 1;
+  wdt_ping(how, wdt_start ? (now - wdt_start) * 1000 / hz : 0);
+  lq_pinging = 0;
+}
+void lq_console_write(const char *s, int n) {
+  if (!lq_log_on || !s || n <= 0) return;
+  if (!lq_ramoops) lq_ramoops = (volatile uint8_t *)ml_io_map(LqRamoopsPa, LqRamoopsBytes);
+  if (lq_ramoops && (uint32_t)n <= LqRamoopsBytes - LqRamoopsHeader - lq_log_len) {
+    volatile uint32_t *header = (volatile uint32_t *)lq_ramoops;
+    for (int i = 0; i < n; i++) lq_ramoops[LqRamoopsHeader + lq_log_len + (uint32_t)i] = (uint8_t)s[i];   // byte stores: device memory
+    lq_log_len += (uint32_t)n;
+    __asm__ volatile("dsb sy");
+    header[1] = 0;             // start
+    header[2] = lq_log_len;    // size
+    __asm__ volatile("dsb sy");
+    header[0] = 0x43474244u;   // PERSISTENT_RAM_SIG, "DBGC"
+    __asm__ volatile("dsb sy");
+  }
+  lq_ping_tick("line");
+}
+void lq_stage_hook(void) { lq_ping_tick("stage"); }
 // Called from the idle loop (patched into processor_idle()) whenever the CPU has nothing to do. It needs no thread of
 // its own and no timer: 10 s of raw counter after the previous ping it pings, and every 10 s it prints the state of the
 // architectural timer, so the tail of the screen shows whether timer interrupts reach the kernel at all. (A poller
