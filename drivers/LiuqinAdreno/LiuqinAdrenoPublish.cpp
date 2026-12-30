@@ -26,6 +26,13 @@ extern "C" volatile uint32_t native_adreno_table_switches[8];
  * NativeAdrenoPublish/Submit; avoids arm64e chained fixup imports in XnuPrelink. */
 extern "C" int boot_log_export_put(uint32_t, uint32_t, uint32_t, const void *, uint32_t) { return -1; }
 extern "C" kern_return_t iokit_physical_descriptor_close_notify(IOMemoryDescriptor *, void (*)(void *), void *) { return KERN_NOT_SUPPORTED; }
+/* Board hooks the liuqin drivers call but this tree's pinned components do not provide: the pinned Adreno740 predates
+ * native_adreno_gpu_interrupt (its WaitFence path polls, so the interrupt hook is a no-op), the pinned ArmCpu predates
+ * armcpu_sleep_register (platform sleep is not enabled by the board), and the 24A446 BootUiTraceProbe stub has no
+ * native_exit_trace. Strong definitions also keep arm64e weak-import auth stubs resolvable at link time. */
+extern "C" void native_adreno_gpu_interrupt(uint32_t status) { (void)status; }
+extern "C" int armcpu_sleep_register(const void *board) { (void)board; return KERN_NOT_SUPPORTED; }
+extern "C" void native_exit_trace(int pid, const char *name, int status) { (void)pid; (void)name; (void)status; }
 extern "C" { volatile uint32_t native_gpu_dcvs[15]; }
 
 namespace {
