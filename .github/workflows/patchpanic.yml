@@ -1,0 +1,51 @@
+name: patchpanic
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  patch:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install LLVM
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq clang lld llvm
+          for t in llvm-objcopy llvm-nm llvm-size llvm-readelf ld.lld; do
+            if ! command -v $t >/dev/null 2>&1; then
+              f=$(ls /usr/bin/${t}-* /usr/lib/llvm-*/bin/${t} 2>/dev/null | head -1)
+              [ -n "$f" ] && sudo ln -sf "$f" /usr/local/bin/$t
+            fi
+          done
+          clang --version | head -1
+          ld.lld --version | head -1
+          llvm-nm --version | head -1
+      - name: Check script syntax
+        run: python3 -m py_compile scripts/patch_boot_panic.py && echo ok
+      - name: Fetch boot.img artifact
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          curl -sL -H "Authorization: Bearer $GH_TOKEN" -o bootimg.zip "https://api.github.com/repos/${{ github.repository }}/actions/artifacts/18229568592/zip"
+          unzip -q bootimg.zip -d art
+          BOOT=$(find art -name boot.img | head -1)
+          echo "BOOT=$BOOT" >> "$GITHUB_ENV"
+          ls -la "$BOOT"
+      - name: Fetch Font.h
+        run: |
+          mkdir -p uefi/Silicon/Silicium/SiliciumPkg/Library/FrameBufferSerialPortLib
+          curl -sL -o uefi/Silicon/Silicium/SiliciumPkg/Library/FrameBufferSerialPortLib/Font.h "https://raw.githubusercontent.com/UniXNU/uefi-sheng/b303410c8e401fc9419ae65a024356ed09a438ef/Silicon/Silicium/SiliciumPkg/Library/FrameBufferSerialPortLib/Font.h"
+          wc -c uefi/Silicon/Silicium/SiliciumPkg/Library/FrameBufferSerialPortLib/Font.h
+      - name: Patch boot.img with panic screen
+        run: |
+          python3 scripts/patch_boot_panic.py "$BOOT" panic_boot.img
+      - uses: actions/upload-artifact@v4
+        with:
+          name: liuqin-panic-bootimg
+          path: panic_boot.img
+          retention-days: 7
