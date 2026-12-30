@@ -2971,6 +2971,20 @@ static void publishThread (void *, wait_result_t)
       if (!device->start (gPendingProvider)) return false;
       native_ufs_blocks_published = native_ufs_blocks_published + 1;
       IOLog ("NativeUfs: published %s\n", device->windowLabel ());
+      {
+        OSObject *driverObject = OSMetaClass::allocClassWithName ("IOBlockStorageDriver");
+        IOService *forcedDriver = OSDynamicCast (IOService, driverObject);
+        if (forcedDriver) {
+          bool initialized = forcedDriver->init ();
+          bool attached = initialized && forcedDriver->attach (device);
+          bool started = attached && forcedDriver->start (device);
+          IOLog ("UfsPub: forced IOBlockStorageDriver %p for %s init=%d attach=%d start=%d\n",
+                 forcedDriver, device->windowLabel (), (int) initialized, (int) attached, (int) started);
+          if (!attached) forcedDriver->release ();
+        } else {
+          IOLog ("UfsPub: IOBlockStorageDriver class unavailable\n");
+        }
+      }
       return true;
     }
     bool wait (unsigned index) {
@@ -3066,6 +3080,9 @@ static void publishThread (void *, wait_result_t)
       ri->release ();
     }
     IOLog ("UfsPub: listed media=%u services=%u matched=%u win=%u drv=%u iomedia=%u apfs=%u\n", dn, svcN, matN, winN, drvN, mediaN, apfsN);
+  }
+  IOService::startDeferredMatches ();
+  {
   }
   gPendingProvider->release ();  // Balanced with successful thread dispatch.
 }
