@@ -382,9 +382,37 @@ def main():
     for va, value in expected.items():
         if word(va) != value:
             raise SystemExit(f'{va:#x} holds {word(va):#010x}, expected {value:#010x}: not the kernel these probes are for')
-    for va in CAVES.values():
-        if any(data[file_offset(va):file_offset(va) + CAVE_SIZE]):
-            raise SystemExit(f'Padding at {va:#x} is not empty')
+    if any(any(data[file_offset(va):file_offset(va) + CAVE_SIZE]) for va in CAVES.values()):
+        # Other kernel layouts keep code in the padding next to the entry; pick a zero run in the entry segment instead.
+        global CAVES, PANIC_CAVE_END
+        seg = next((s for s in SEGMENTS if s[0] <= START_FIRST_CPU < s[0] + s[1]), None)
+        if seg is None:
+            raise SystemExit('entry segment not found')
+        seg_va, seg_size, seg_off, seg_filesize = seg
+        blob = bytes(data[seg_off:seg_off + seg_filesize])
+        need = 3 * CAVE_SIZE + 0x400
+        base_va = end_va = None
+        i = 0
+        while True:
+            j = blob.find(b'\x00' * need, i)
+            if j < 0:
+                break
+            s = j
+            while s > 0 and blob[s - 1] == 0:
+                s -= 1
+            e = j + need
+            while e < len(blob) and blob[e] == 0:
+                e += 1
+            start_va = seg_va + s
+            if start_va % 8 == 0:
+                base_va, end_va = start_va, seg_va + e
+                break
+            i = e
+        if base_va is None:
+            raise SystemExit('no zero cave in the entry segment')
+        CAVES = {1: base_va, 2: base_va + CAVE_SIZE, 3: base_va + 2 * CAVE_SIZE, 4: base_va + 3 * CAVE_SIZE}
+        PANIC_CAVE_END = end_va
+        print(f'using cave region at {base_va:#x} (ends {end_va:#x})')
 
     # (site, cave stage, symbols the cave is linked with)
     sites = [(ENTRY_VA, 1, {'target': START_FIRST_CPU}),
