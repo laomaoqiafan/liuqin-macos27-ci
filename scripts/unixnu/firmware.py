@@ -22,6 +22,16 @@ def fd_path(ctx, uefi, target='DEBUG'):
 
 def build(ctx, modules, uefi, edk2, target='DEBUG'):
     log(f'firmware: {uefi.name}')
+    fw = ctx.board.get('firmware')
+    if not fw:
+        raise Error('board.toml has no [firmware]')
+    # Board preflight installs the device overlay (the liuqinPkg platform and its Resources/Configs/<config>.toml)
+    # into the shared Mu-Silicium checkout, so it has to run before the config this build reads is opened.
+    for entry in [] if ctx.args.skip_preflight else fw.get('preflight', []):
+        parts = shlex.split(entry)
+        script = Path(parts[0]) if Path(parts[0]).is_absolute() else ctx.tree / parts[0]
+        run(['python3', script, *parts[1:]], cwd=ctx.tree,
+            env=dict(os.environ, UNIXNU_UEFI=str(uefi), UNIXNU_DEVICE=str(ctx.device)), log_file=ctx.logs / 'firmware-preflight.log')
     fw, config = uefi_config(ctx, uefi)
     for name in ('clang', 'python3', 'make'):
         tool(name)
@@ -30,11 +40,6 @@ def build(ctx, modules, uefi, edk2, target='DEBUG'):
         # Upstream Mu-Silicium submodules the board needs (Mu_Basecore is provided separately).
         log('firmware: initializing submodules of the Mu-Silicium checkout')
         run(['git', '-C', uefi, 'submodule', 'update', '--init', '--depth', '1', '--', *fw['submodules']])
-    for entry in [] if ctx.args.skip_preflight else fw.get('preflight', []):
-        parts = shlex.split(entry)
-        script = Path(parts[0]) if Path(parts[0]).is_absolute() else ctx.tree / parts[0]
-        run(['python3', script, *parts[1:]], cwd=ctx.tree,
-            env=dict(os.environ, UNIXNU_UEFI=str(uefi), UNIXNU_DEVICE=str(ctx.device)), log_file=ctx.logs / 'firmware-preflight.log')
     defines = {'FD_BASE': hex(base), 'FD_SIZE': hex(size), 'FD_BLOCKS': str(size // 0x1000)}
     defines.update({key: str(value) for key, value in fw.get('defines', {}).items()})
     fields = {'uefi': str(uefi), 'edk2': str(edk2), 'tree': str(ctx.tree)}
