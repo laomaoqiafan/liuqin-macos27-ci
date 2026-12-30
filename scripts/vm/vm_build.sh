@@ -13,15 +13,67 @@ mkdir -p "$WORK"
 cd "$WORK"
 log() { echo "[$(date '+%H:%M:%S')] $*"; }
 
-# ---- sudo keep-alive (password piped; same tty so the timestamp is shared)
-( while true; do echo "$SUDO_PW" | sudo -S -p '' -v >/dev/null 2>&1; sleep 45; done ) &
+# ---- sudo keep-alive + passwordless sudo for the admin user (removed at the end)
+if [ ! -f /etc/sudoers.d/qw-nopasswd ] && [ -f /etc/sudoers ]; then
+  echo "$SUDO_PW" | sudo -S -p '' sh -c 'echo "qw ALL=(ALL) NOPASSWD: ALL" > /etc/sudoers.d/qw-nopasswd; chmod 440 /etc/sudoers.d/qw-nopasswd' 2>/dev/null && log "NOPASSWD sudoers entry installed"
+fi
+sudo -n true && log "passwordless sudo OK" || log "WARNING: passwordless sudo unavailable"
+( while true; do sudo -n -v >/dev/null 2>&1 || echo "$SUDO_PW" | sudo -S -p '' -v >/dev/null 2>&1; sleep 45; done ) &
 SUDO_KEEP=$!
 trap 'kill $SUDO_KEEP 2>/dev/null' EXIT
+
+# ---- china network fix: raw.githubusercontent.com is unreachable -> rewrite to api.github.com (Accept: raw)
+mkdir -p "$WORK/pyfix"
+cat > "$WORK/pyfix/sitecustomize.py" <<'PYFIX'
+import os
+import re
+import urllib.request
+
+_RAW = re.compile(r'^https://raw\.githubusercontent\.com/([^/]+)/([^/]+)/([^/]+)/(.+)$')
+_TOKEN = os.environ.get('GITHUB_TOKEN') or os.environ.get('GH_TOKEN')
+_orig_urlopen = urllib.request.urlopen
+
+
+def _rewrite(url):
+    m = _RAW.match(url)
+    if not m:
+        return url
+    owner, repo, ref, path = m.groups()
+    return 'https://api.github.com/repos/%s/%s/contents/%s?ref=%s' % (owner, repo, path, ref)
+
+
+def urlopen(url, *args, **kw):
+    if isinstance(url, str):
+        new = _rewrite(url)
+        if new != url:
+            req = urllib.request.Request(new, headers={'Accept': 'application/vnd.github.raw', 'User-Agent': 'unixnu-vm-fix'})
+            if _TOKEN:
+                req.add_header('Authorization', 'Bearer ' + _TOKEN)
+            return _orig_urlopen(req, *args, **kw)
+    elif isinstance(url, urllib.request.Request):
+        new = _rewrite(url.full_url)
+        if new != url.full_url:
+            r2 = urllib.request.Request(new, data=url.data, headers=dict(url.header_items()), method=url.get_method())
+            r2.add_header('Accept', 'application/vnd.github.raw')
+            if _TOKEN:
+                r2.add_header('Authorization', 'Bearer ' + _TOKEN)
+            url = r2
+    return _orig_urlopen(url, *args, **kw)
+
+
+urllib.request.urlopen = urlopen
+PYFIX
+export PYTHONPATH="$WORK/pyfix${PYTHONPATH:+:$PYTHONPATH}"
+log "sitecustomize: raw.githubusercontent.com -> api.github.com"
 
 # ---- 1. Homebrew
 if [ ! -x /opt/homebrew/bin/brew ]; then
   log "installing Homebrew"
-  NONINTERACTIVE=1 /bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)" || { log "Homebrew install failed"; exit 1; }
+  if curl -fsSL -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github.raw" -o /tmp/brew_install.sh "https://api.github.com/repos/Homebrew/install/contents/install.sh"; then
+    NONINTERACTIVE=1 /bin/bash /tmp/brew_install.sh || { log "Homebrew install failed"; exit 1; }
+  else
+    log "Homebrew installer download failed"; exit 1
+  fi
 fi
 eval "$(/opt/homebrew/bin/brew shellenv)"
 export HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_CLEANUP=1 HOMEBREW_NO_ENV_HINTS=1
@@ -170,3 +222,4 @@ if [ -f "$WORK/logs.tgz" ]; then
 fi
 log "ALL DONE tag=$TAG release_id=$RID sha=$(cut -d' ' -f1 "$WORK/boot.sha256")"
 rm -f "$HOME/.zsh_history" /Users/qq/.zsh_history 2>/dev/null || true
+sudo -n rm -f /etc/sudoers.d/qw-nopasswd 2>/dev/null || true
