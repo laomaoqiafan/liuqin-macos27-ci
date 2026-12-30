@@ -221,19 +221,52 @@ enum {GunyahWdtControl = 0x86000005u, GunyahWdtStatus = 0x86000006u, GunyahWdtPi
 volatile int32_t boot_reset_wdt_stats[4];   // [0] status call result, [1] set-time result, [2] enable result, [3] pings sent
 static uint32_t wdt_deadline;
 static uint64_t wdt_start, wdt_next_ping;
-// Polls the timebase and yields to the scheduler instead of sleeping: at EARLY_BOOT the kernel timer wakeups are not
-// running yet, so IOSleep() never returned and only the first ping was ever sent (the timer then bit 60 s later).
-static void wdt_thread(void *arg, wait_result_t wr) {
+static volatile uint32_t wdt_sleep_ok;      // set once a timed IOSleep() really returned after the requested time
+// The newest boot stage, set by the LQ trace points patched into XNU and printed with every ping, so the tail of the
+// screen always shows where bootstrap is even after the earlier lines have scrolled away.
+volatile const char * volatile lq_boot_stage = "kernel entry";
+extern volatile uint64_t armcpu_timer_interrupts, armcpu_ipi_interrupts;   // ArmCpu.cpp: interrupts it dispatched
+
+static inline uint64_t wdt_hz(void) {uint64_t f = 0; __asm__ volatile("mrs %0, cntfrq_el0" : "=r"(f)); return f ? f : 19200000;}
+static inline uint64_t wdt_cnt(void) {uint64_t v; __asm__ volatile("mrs %0, cntvct_el0" : "=r"(v)); return v;}
+static void wdt_ping(const char *how, uint64_t ms) {
+  smc2(GunyahWdtPing, 0, 0, NULL);
+  boot_reset_wdt_stats[3] = boot_reset_wdt_stats[3] + 1;
+  printf("wdt ping %u %s %llums timer=%llu ipi=%llu stage=%s\n", (unsigned)boot_reset_wdt_stats[3], how, (unsigned long long)ms,
+         (unsigned long long)armcpu_timer_interrupts, (unsigned long long)armcpu_ipi_interrupts, lq_boot_stage);
+}
+// Polls the raw counter and yields to the scheduler instead of sleeping. It runs at a low priority so it only gets the
+// CPU while nothing else is runnable: a MAXPRI_KERNEL poller that never blocks starved the lower-priority kernel thread
+// the bootstrap thread was waiting for (the boot then stopped right after the trust caches).
+static void wdt_poll_thread(void *arg, wait_result_t wr) {
   (void)arg; (void)wr;
-  uint64_t f = 0; __asm__ volatile("mrs %0, cntfrq_el0" : "=r"(f)); if (!f) f = 19200000;
-  const uint64_t now = mach_absolute_time();
-  if ((!wdt_deadline || (now - wdt_start) / f < wdt_deadline) && now >= wdt_next_ping) {
-    wdt_next_ping = now + 10 * f;
-    smc2(GunyahWdtPing, 0, 0, NULL);
-    boot_reset_wdt_stats[3] = boot_reset_wdt_stats[3] + 1;
-    printf("wdt ping %u\n", boot_reset_wdt_stats[3]);
+  const uint64_t now = wdt_cnt();
+  if (!wdt_sleep_ok && now >= wdt_next_ping) {
+    wdt_next_ping = now + 10 * wdt_hz();
+    wdt_ping("poll", 0);
   }
-  thread_yield_with_continuation(wdt_thread, NULL);
+  if (wdt_sleep_ok) {for (;;) IOSleep(3600000);}   // timed waits work: the sleeping thread feeds the timer from now on
+  thread_yield_with_continuation(wdt_poll_thread, NULL);
+}
+// The regular feeder: IOSleep() blocks, so this thread holds no CPU between pings. It also tells whether the kernel's
+// timed wakeups work at all (IOSleep() is a timed wait once interrupts and preemption are enabled).
+static void wdt_sleep_thread(void *arg, wait_result_t wr) {
+  (void)arg; (void)wr;
+  for (;;) {
+    const uint64_t t0 = wdt_cnt();
+    IOSleep(10000);
+    const uint64_t ms = (wdt_cnt() - t0) * 1000 / wdt_hz();
+    if (!wdt_sleep_ok) {
+      if (ms < 5000) {   // returned far too early: timed waits are broken; park instead of spinning
+        printf("wdt: IOSleep(10000) returned after %llu ms, timed waits are broken; parking\n", (unsigned long long)ms);
+        assert_wait((event_t)wdt_sleep_thread, THREAD_UNINT);
+        thread_block(THREAD_CONTINUE_NULL);
+      }
+      wdt_sleep_ok = 1;
+      printf("wdt: IOSleep(10000) returned after %llu ms, timed waits work\n", (unsigned long long)ms);
+    }
+    if (!wdt_deadline || (wdt_cnt() - wdt_start) / wdt_hz() < wdt_deadline) wdt_ping("sleep", ms);
+  }
 }
 int boot_reset_watchdog(uint32_t deadline, char *text, unsigned cap) {
   uint64_t since = 0;
@@ -251,10 +284,12 @@ int boot_reset_watchdog(uint32_t deadline, char *text, unsigned cap) {
   }
   if (boot_reset_wdt_stats[1]) {snprintf(text, cap, "watchdog: prepare %d, not armed", (int)boot_reset_wdt_stats[1]); return 2;}
   wdt_deadline = deadline;
-  wdt_start = mach_absolute_time();
-  wdt_next_ping = wdt_start;
+  wdt_start = wdt_cnt();
+  wdt_next_ping = 0;
   thread_t thread;
-  if (kernel_thread_start_priority(wdt_thread, NULL, MAXPRI_KERNEL, &thread) != KERN_SUCCESS) {snprintf(text, cap, "watchdog: no thread"); return 3;}
+  if (kernel_thread_start_priority(wdt_sleep_thread, NULL, MAXPRI_KERNEL, &thread) != KERN_SUCCESS) {snprintf(text, cap, "watchdog: no sleep thread"); return 3;}
+  thread_deallocate(thread);
+  if (kernel_thread_start_priority(wdt_poll_thread, NULL, 10, &thread) != KERN_SUCCESS) {snprintf(text, cap, "watchdog: no poll thread"); return 3;}
   thread_deallocate(thread);
   boot_reset_wdt_stats[2] = inherited ? 0 : (int32_t)smc2(GunyahWdtControl, GunyahWdtEnable, 0, NULL);
   snprintf(text, cap, "watchdog: armed %d inherited %u, pings until %us, bite 60 s later (last ping %llu ms ago)", (int)boot_reset_wdt_stats[2],
