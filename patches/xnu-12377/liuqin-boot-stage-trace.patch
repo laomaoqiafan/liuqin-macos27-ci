@@ -404,7 +404,7 @@ diff --git a/iokit/bsddev/IOKitBSDInit.cpp b/iokit/bsddev/IOKitBSDInit.cpp
  					continue;
  				}
  			}
-@@ -968,12 +970,55 @@
+@@ -968,12 +970,75 @@
  	}
  
  	PE_parse_boot_argn("wdt", &wdt, sizeof(wdt));
@@ -449,6 +449,26 @@ diff --git a/iokit/bsddev/IOKitBSDInit.cpp b/iokit/bsddev/IOKitBSDInit.cpp
 +				}
 +				IOLog("IOFindBSDRoot: registry IOMedia=%u apfs=%u\n", total, apfs);
 +				IOLog("IOFindBSDRoot: IOResources state=%x busy=%u\n", (unsigned)IOService::getResourceService()->getState(), IOService::getResourceService()->getBusyState());
++				{
++					unsigned svcCount = 0, matchedCount = 0, busyN = 0, pendN = 0;
++					IORegistryIterator *ri2 = IORegistryIterator::iterateOver(gIOServicePlane, kIORegistryIterateRecursively);
++					if (ri2) {
++						while (IOService *sv = OSDynamicCast(IOService, ri2->getNextObject())) {
++							svcCount++;
++							if (sv->getState() & kIOServiceMatchedState) matchedCount++;
++							if (sv->getBusyState() && busyN < 8) {
++								busyN++;
++								IOLog("  busy: %s %s busy=%u state=%x\n", sv->getMetaClass()->getClassName(), sv->getName() ? sv->getName() : "-", sv->getBusyState(), (unsigned)sv->getState());
++							}
++							if (!(sv->getState() & kIOServiceMatchedState) && (sv->getState() & kIOServiceRegisteredState) && pendN < 8) {
++								pendN++;
++								IOLog("  unmatch: %s %s busy=%u\n", sv->getMetaClass()->getClassName(), sv->getName() ? sv->getName() : "-", sv->getBusyState());
++							}
++						}
++						ri2->release();
++					}
++					IOLog("IOFindBSDRoot: services=%u matched=%u\n", svcCount, matchedCount);
++				}
 +			}
 +			{
 +				/* liuqin: block instead of spinning; the single boot CPU must run the UFS publisher and IOKit matching threads. */
