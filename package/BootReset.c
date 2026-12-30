@@ -229,27 +229,45 @@ volatile const char * volatile lq_boot_stage = "kernel entry";
 extern volatile uint64_t armcpu_timer_interrupts, armcpu_ipi_interrupts;   // ArmCpu.cpp: interrupts it dispatched
 
 // Persistent log. Android's ramoops console zone is 0xa7000000 + 2 MiB on this board (console-size in the stock device
-// tree, no dump zone). A valid persistent_ram_buffer header there makes the next Android boot publish the zone as
-// /sys/fs/pstore/console-ramoops-0, so the whole kernel message buffer survives the reboot that follows a hang and
-// can be read over adb instead of from photographs of the screen.
-enum {LqRamoopsPa = 0xa7000000, LqRamoopsBytes = 0x200000, LqRamoopsHeader = 128};
+// tree). A valid persistent_ram_buffer header at its start (sig "DBGC", start, size) makes the next Android boot publish
+// the zone as /sys/fs/pstore/console-ramoops-0, so the kernel message buffer survives the reboot that follows a hang and
+// can be read over adb instead of from photographs of the screen. The mirror is incremental (only the bytes appended to
+// the msgbuf ring since the previous call are copied) and is driven from the XNU printf path at every newline, so it
+// keeps up even when neither a thread nor the idle loop ever runs after the early boot. It stays off until boot_reset_arm
+// has mapped the zone: before that the VM system is not necessarily ready for ml_io_map.
+enum {LqRamoopsPa = 0xa7000000, LqRamoopsBytes = 0x200000, LqRamoopsHeader = 128};   // header: sig, start, size, aux[4]
 static volatile uint8_t *lq_ramoops;
-static void lq_log_flush(void) {
+static volatile uint32_t lq_log_on;
+static uint32_t lq_log_sent;
+void lq_log_flush(void) {
   extern struct msgbuf *msgbufp;
+  if (!lq_log_on) return;
   if (!lq_ramoops) lq_ramoops = (volatile uint8_t *)ml_io_map(LqRamoopsPa, LqRamoopsBytes);
   if (!lq_ramoops || !msgbufp || !msgbufp->msg_bufc) return;
   const uint32_t size = (uint32_t)msgbufp->msg_size;
   if (!size || size > LqRamoopsBytes - LqRamoopsHeader) return;
+  const uint32_t bufx = (uint32_t)msgbufp->msg_bufx;
+  if (bufx > size || bufx == lq_log_sent) return;
   volatile uint32_t *header = (volatile uint32_t *)lq_ramoops;
+  const char *ring = msgbufp->msg_bufc;
+  uint32_t total;
   header[0] = 0;   // not a persistent_ram_buffer while it is rewritten
-  const uint64_t aux[4] = {0x313030474f4c514cULL, size, (uint64_t)msgbufp->msg_bufx, (uint64_t)msgbufp->msg_bufr};   // "LQLOG001"
+  if (bufx > lq_log_sent) {
+    for (uint32_t i = lq_log_sent; i < bufx; i++) lq_ramoops[LqRamoopsHeader + i] = (uint8_t)ring[i];
+    lq_log_sent = bufx;
+    total = bufx;
+  } else {
+    // The ring wrapped since the last call: the oldest bytes are gone, copy what the ring holds in ring order.
+    for (uint32_t i = 0; i < size; i++) lq_ramoops[LqRamoopsHeader + i] = (uint8_t)ring[i];
+    lq_log_sent = bufx;
+    total = size;
+  }
+  const uint64_t aux[4] = {0x313030474f4c514cULL, size, (uint64_t)bufx, (uint64_t)(uint32_t)msgbufp->msg_bufr};   // "LQLOG001"
   const uint8_t *a = (const uint8_t *)aux;
   for (unsigned i = 0; i < sizeof aux; i++) lq_ramoops[16 + i] = a[i];   // byte stores: the mapping is device memory
-  const char *ring = msgbufp->msg_bufc;
-  for (uint32_t i = 0; i < size; i++) lq_ramoops[LqRamoopsHeader + i] = (uint8_t)ring[i];
   __asm__ volatile("dsb sy");
   header[1] = 0;
-  header[2] = LqRamoopsHeader + size;
+  header[2] = LqRamoopsHeader + total;
   __asm__ volatile("dsb sy");
   header[0] = 0x43474244u;   // PERSISTENT_RAM_SIG, "DBGC"
   __asm__ volatile("dsb sy");
@@ -353,6 +371,8 @@ static void boot_reset_arm(void) {
   PE_parse_boot_argn("autoreset", &autoreset, sizeof autoreset);
   PE_parse_boot_argn("uefi-watchdog", &inherited, sizeof inherited);
   if (autoreset || inherited) {
+    if (!lq_ramoops) lq_ramoops = (volatile uint8_t *)ml_io_map(LqRamoopsPa, LqRamoopsBytes);
+    lq_log_on = lq_ramoops ? 1 : 0;
     char text[160];
     int rc = boot_reset_watchdog(autoreset ? autoreset + 30 : 0, text, sizeof text);
     printf("boot_reset_arm: rc=%d %s\n", rc, text);
