@@ -221,7 +221,7 @@ jobs:
           fi
           ./unixnu build kernel -D device --os macos-27
 
-      - name: Build userdata root image (SHNGROOT: OS + SystemOS + App windows from the IPSW)
+      - name: Build userdata root image (SHNGROOT windows OS, SystemOS and App from the IPSW)
         id: userdata
         if: ${{ inputs.steps == 'userdata' }}
         env:
