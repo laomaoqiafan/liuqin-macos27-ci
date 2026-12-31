@@ -2965,11 +2965,10 @@ static volatile int lqHbWindow, lqHbPhase, lqHbInit, lqHbAttach, lqHbProbe, lqHb
 static void lqHbThread (void *, wait_result_t)
 {
   for (unsigned tick = 0; ; tick++) {
-    ufsSpinMs (1000);
-    if ((tick & 1) == 0) continue;
-    IOLog ("UfsPub HB win=%d ph=%d init=%d att=%d prb=%d sc=%d st=%d pub=%u\n",
-           lqHbWindow, lqHbPhase, lqHbInit, lqHbAttach, lqHbProbe, lqHbScore, lqHbStart,
+    IOLog ("UfsPub HB t=%u win=%d ph=%d init=%d att=%d prb=%d sc=%d st=%d pub=%u\n",
+           tick, lqHbWindow, lqHbPhase, lqHbInit, lqHbAttach, lqHbProbe, lqHbScore, lqHbStart,
            (unsigned) native_ufs_blocks_published);
+    ufsSpinMs (1500);
   }
 }
 
@@ -2977,7 +2976,9 @@ static void publishThread (void *, wait_result_t)
 {
   {
     thread_t hbThread = nullptr;
-    if (kernel_thread_start (lqHbThread, nullptr, &hbThread) == KERN_SUCCESS) thread_deallocate (hbThread);
+    kern_return_t hbRc = kernel_thread_start (lqHbThread, nullptr, &hbThread);
+    IOLog ("UfsPub: hb spawn rc=%d\n", (int) hbRc);
+    if (hbRc == KERN_SUCCESS) thread_deallocate (hbThread);
   }
   struct Operations {
     bool start (unsigned index) {
@@ -3015,15 +3016,20 @@ static void publishThread (void *, wait_result_t)
               IOService *scheme = OSDynamicCast (IOService, schemeObject);
               if (scheme) {
                 lqHbPhase = 3;
+                IOLog ("UfsPub: apfs calling init\n");
                 bool sInit = scheme->init ();
                 lqHbInit = (int) sInit; lqHbPhase = 4;
+                IOLog ("UfsPub: apfs init=%d\n", (int) sInit);
                 bool sAttached = sInit && scheme->attach (media);
                 lqHbAttach = (int) sAttached; lqHbPhase = 5;
+                IOLog ("UfsPub: apfs attach=%d\n", (int) sAttached);
                 SInt32 score = 0;
                 IOService *probed = sAttached ? scheme->probe (media, &score) : nullptr;
                 lqHbProbe = (int)(probed == scheme); lqHbScore = (int) score; lqHbPhase = 6;
+                IOLog ("UfsPub: apfs probe=%d score=%d\n", (int)(probed == scheme), (int) score);
                 bool sStarted = (probed == scheme) && scheme->start (media);
                 lqHbStart = (int) sStarted; lqHbPhase = 7;
+                IOLog ("UfsPub: apfs start=%d\n", (int) sStarted);
                 IOLog ("UfsPub: forced APFS container scheme %p on %s init=%d attach=%d probe=%d score=%d start=%d\n",
                        scheme, device->windowLabel (), (int) sInit, (int) sAttached, (int)(probed == scheme), (int) score, (int) sStarted);
                 if (!sAttached) scheme->release ();
