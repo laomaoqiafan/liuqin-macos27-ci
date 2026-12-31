@@ -2994,12 +2994,13 @@ static void publishThread (void *, wait_result_t)
               OSObject *schemeObject = OSMetaClass::allocClassWithName ("AppleAPFSContainerScheme");
               IOService *scheme = OSDynamicCast (IOService, schemeObject);
               if (scheme) {
-                bool sAttached = scheme->attach (media);
+                bool sInit = scheme->init ();
+                bool sAttached = sInit && scheme->attach (media);
                 SInt32 score = 0;
                 IOService *probed = sAttached ? scheme->probe (media, &score) : nullptr;
                 bool sStarted = (probed == scheme) && scheme->start (media);
-                IOLog ("UfsPub: forced APFS container scheme %p on %s probe=%d score=%d attach=%d start=%d\n",
-                       scheme, device->windowLabel (), (int)(probed == scheme), (int) score, (int) sAttached, (int) sStarted);
+                IOLog ("UfsPub: forced APFS container scheme %p on %s init=%d attach=%d probe=%d score=%d start=%d\n",
+                       scheme, device->windowLabel (), (int) sInit, (int) sAttached, (int)(probed == scheme), (int) score, (int) sStarted);
                 if (!sAttached) scheme->release ();
               } else {
                 IOLog ("UfsPub: AppleAPFSContainerScheme class unavailable\n");
