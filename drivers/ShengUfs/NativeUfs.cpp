@@ -2960,8 +2960,25 @@ static void discardPendingWindow (unsigned index)
   device->release ();
 }
 
+static volatile int lqHbWindow, lqHbPhase, lqHbInit, lqHbAttach, lqHbProbe, lqHbScore, lqHbStart;
+
+static void lqHbThread (void *, wait_result_t)
+{
+  for (unsigned tick = 0; ; tick++) {
+    ufsSpinMs (1000);
+    if ((tick & 1) == 0) continue;
+    IOLog ("UfsPub HB win=%d ph=%d init=%d att=%d prb=%d sc=%d st=%d pub=%u\n",
+           lqHbWindow, lqHbPhase, lqHbInit, lqHbAttach, lqHbProbe, lqHbScore, lqHbStart,
+           (unsigned) native_ufs_blocks_published);
+  }
+}
+
 static void publishThread (void *, wait_result_t)
 {
+  {
+    thread_t hbThread = nullptr;
+    if (kernel_thread_start (lqHbThread, nullptr, &hbThread) == KERN_SUCCESS) thread_deallocate (hbThread);
+  }
   struct Operations {
     bool start (unsigned index) {
       NativeUfsBlock *device = gPendingDevice[index];
@@ -2975,9 +2992,11 @@ static void publishThread (void *, wait_result_t)
         OSObject *driverObject = OSMetaClass::allocClassWithName ("IOBlockStorageDriver");
         IOService *forcedDriver = OSDynamicCast (IOService, driverObject);
         if (forcedDriver) {
+          lqHbWindow = (int) index; lqHbPhase = 1;
           bool initialized = forcedDriver->init ();
           bool attached = initialized && forcedDriver->attach (device);
           bool started = attached && forcedDriver->start (device);
+          lqHbPhase = 2;
           IOLog ("UfsPub: forced IOBlockStorageDriver %p for %s init=%d attach=%d start=%d\n",
                  forcedDriver, device->windowLabel (), (int) initialized, (int) attached, (int) started);
           if (started) {
@@ -2989,16 +3008,22 @@ static void publishThread (void *, wait_result_t)
               }
               mi->release ();
             }
+            lqHbPhase = media ? 3 : 0;
             IOLog ("UfsPub: window %s media=%p\n", device->windowLabel (), media);
             if (media) {
               OSObject *schemeObject = OSMetaClass::allocClassWithName ("AppleAPFSContainerScheme");
               IOService *scheme = OSDynamicCast (IOService, schemeObject);
               if (scheme) {
+                lqHbPhase = 3;
                 bool sInit = scheme->init ();
+                lqHbInit = (int) sInit; lqHbPhase = 4;
                 bool sAttached = sInit && scheme->attach (media);
+                lqHbAttach = (int) sAttached; lqHbPhase = 5;
                 SInt32 score = 0;
                 IOService *probed = sAttached ? scheme->probe (media, &score) : nullptr;
+                lqHbProbe = (int)(probed == scheme); lqHbScore = (int) score; lqHbPhase = 6;
                 bool sStarted = (probed == scheme) && scheme->start (media);
+                lqHbStart = (int) sStarted; lqHbPhase = 7;
                 IOLog ("UfsPub: forced APFS container scheme %p on %s init=%d attach=%d probe=%d score=%d start=%d\n",
                        scheme, device->windowLabel (), (int) sInit, (int) sAttached, (int)(probed == scheme), (int) score, (int) sStarted);
                 if (!sAttached) scheme->release ();
