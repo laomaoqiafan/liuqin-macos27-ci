@@ -260,9 +260,10 @@ static void lq_ping_tick(const char *how) {
   wdt_ping(how, wdt_start ? (now - wdt_start) * 1000 / hz : 0);
   lq_pinging = 0;
 }
+static int lq_ramoops_tried;
 void lq_console_write(const char *s, int n) {
   if (!lq_log_on || !s || n <= 0) return;
-  if (!lq_ramoops) lq_ramoops = (volatile uint8_t *)ml_io_map(LqRamoopsPa, LqRamoopsBytes);
+  if (!lq_ramoops && !lq_ramoops_tried) { lq_ramoops_tried = 1; lq_ramoops = (volatile uint8_t *)ml_io_map(LqRamoopsPa, LqRamoopsBytes); }
   if (lq_ramoops && (uint32_t)n <= LqRamoopsBytes - LqRamoopsHeader - lq_log_len) {
     volatile uint32_t *header = (volatile uint32_t *)lq_ramoops;
     for (int i = 0; i < n; i++) lq_ramoops[LqRamoopsHeader + lq_log_len + (uint32_t)i] = (uint8_t)s[i];   // byte stores: device memory
@@ -367,7 +368,7 @@ static void boot_reset_arm(void) {
   PE_parse_boot_argn("uefi-watchdog", &inherited, sizeof inherited);
   if (autoreset || inherited) {
     if (!lq_ramoops) lq_ramoops = (volatile uint8_t *)ml_io_map(LqRamoopsPa, LqRamoopsBytes);
-    lq_log_on = lq_ramoops ? 1 : 0;
+    lq_log_on = 1;
     char text[160];
     int rc = boot_reset_watchdog(autoreset ? autoreset + 30 : 0, text, sizeof text);
     printf("boot_reset_arm: rc=%d %s\n", rc, text);
