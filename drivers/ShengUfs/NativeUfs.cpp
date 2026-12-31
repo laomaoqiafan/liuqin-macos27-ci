@@ -2962,24 +2962,8 @@ static void discardPendingWindow (unsigned index)
 
 static volatile int lqHbWindow, lqHbPhase, lqHbInit, lqHbAttach, lqHbProbe, lqHbScore, lqHbStart;
 
-static void lqHbThread (void *, wait_result_t)
-{
-  for (unsigned tick = 0; ; tick++) {
-    IOLog ("UfsPub HB t=%u win=%d ph=%d init=%d att=%d prb=%d sc=%d st=%d pub=%u\n",
-           tick, lqHbWindow, lqHbPhase, lqHbInit, lqHbAttach, lqHbProbe, lqHbScore, lqHbStart,
-           (unsigned) native_ufs_blocks_published);
-    ufsSpinMs (1500);
-  }
-}
-
 static void publishThread (void *, wait_result_t)
 {
-  {
-    thread_t hbThread = nullptr;
-    kern_return_t hbRc = kernel_thread_start (lqHbThread, nullptr, &hbThread);
-    IOLog ("UfsPub: hb spawn rc=%d\n", (int) hbRc);
-    if (hbRc == KERN_SUCCESS) thread_deallocate (hbThread);
-  }
   struct Operations {
     bool start (unsigned index) {
       NativeUfsBlock *device = gPendingDevice[index];
